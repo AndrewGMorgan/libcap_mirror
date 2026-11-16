@@ -52,6 +52,19 @@ struct pam_cap_s {
     pam_handle_t *pamh;
 };
 
+/* log errors */
+
+static void _pam_log(int err, const char *format, ...)
+{
+    va_list args;
+
+    va_start(args, format);
+    openlog("pam_cap", LOG_CONS|LOG_PID, LOG_AUTH);
+    vsyslog(err, format, args);
+    va_end(args);
+    closelog();
+}
+
 /*
  * load_groups obtains the list all of the groups associated with the
  * requested user: gid & supplemental groups. It returns 0 on success, 1
@@ -289,6 +302,12 @@ defer:
     return strdup(fallback);
 }
 
+/* data block for deferred use in iab_apply */
+struct hand_off_s {
+    cap_iab_t iab;
+    int debug;
+};
+
 /*
  * This is the "defer" cleanup function that actually applies the IAB
  * tuple. This happens really late in the PAM session, hopefully after
@@ -296,7 +315,12 @@ defer:
  */
 static void iab_apply(pam_handle_t *pamh, void *data, int error_status)
 {
-    cap_iab_t iab = data;
+    struct hand_off_s *h;
+    cap_iab_t iab;
+
+    h = data;
+    iab = h->iab;
+
     int retval = error_status & ~(PAM_DATA_REPLACE|PAM_DATA_SILENT);
 
 #ifdef PAM_DEBUG
@@ -327,10 +351,15 @@ static void iab_apply(pam_handle_t *pamh, void *data, int error_status)
     }
 
     if (cap_iab_set_proc(iab) != 0) {
-	D(("IAB setting failed"));
+	D(("IAB setting failed: %s", strerror(errno)));
+	if (h->debug) {
+	    _pam_log(LOG_ERR, "unable to apply deferred capabilities: %s",
+		     strerror(errno));
+	}
     }
 
 done:
+    free(h);
     cap_free(iab);
 }
 
@@ -379,28 +408,54 @@ static int set_capabilities(struct pam_cap_s *cs)
 	cap_clear_flag(cap_s, CAP_INHERITABLE);
 	if (!cap_set_proc(cap_s)) {
 	    ok = 1;
+	} else {
+	    if (cs->debug) {
+		_pam_log(LOG_ERR, "unable to clear inheritable caps for %s: %s",
+			 cs->user, strerror(errno));
+	    }
+	    ok = -1;
 	}
+	D(("cap_clear_flag() -> ok=%d", ok));
 	goto cleanup_conf;
     }
 
     iab = cap_iab_from_text(conf_caps);
     if (iab == NULL) {
 	D(("unable to parse the IAB [%s] value", conf_caps));
+	if (cs->debug) {
+	    _pam_log(LOG_ERR, "unable to parse IAB [%s] value", conf_caps);
+	}
 	goto cleanup_conf;
     }
 
     if (cs->defer) {
 	D(("configured to delay applying IAB"));
-	int ret = pam_set_data(cs->pamh, "pam_cap_iab", iab, iab_apply);
-	if (ret != PAM_SUCCESS) {
-	    D(("unable to cache capabilities for delayed setting: %d", ret));
-	    /* since ok=0, the module will return PAM_IGNORE */
-	    cap_free(iab);
+	struct hand_off_s *h = calloc(1, sizeof(struct hand_off_s));
+	if (h != NULL) {
+	    h->iab = iab;
+	    h->debug = cs->debug;
+	    int ret = pam_set_data(cs->pamh, "pam_cap_iab", h, iab_apply);
+	    if (ret != PAM_SUCCESS) {
+		free(h);
+		D(("unable to cache capabilities for delayed setting: %d",
+		   ret));
+		/* since ok=0, the module will return PAM_IGNORE */
+		cap_free(iab);
+	    }
+	} else {
+	    D(("no memory for hand-off and deferred IAB application"));
 	}
 	iab = NULL;
     } else if (!cap_iab_set_proc(iab)) {
 	D(("able to set the IAB [%s] value", conf_caps));
 	ok = 1;
+    } else {
+	D(("unable to set the IAB [%s] value", conf_caps));
+	if (cs->debug) {
+	    _pam_log(LOG_ERR, "unable to apply capabilities for %s: %s",
+		     cs->user, strerror(errno));
+	}
+	ok = -1;
     }
     cap_free(iab);
 
@@ -427,19 +482,6 @@ cleanup_cap_s:
     cap_s = NULL;
 
     return ok;
-}
-
-/* log errors */
-
-static void _pam_log(int err, const char *format, ...)
-{
-    va_list args;
-
-    va_start(args, format);
-    openlog("pam_cap", LOG_CONS|LOG_PID, LOG_AUTH);
-    vsyslog(err, format, args);
-    va_end(args);
-    closelog();
 }
 
 static void parse_args(int argc, const char **argv, struct pam_cap_s *pcs)
@@ -558,6 +600,8 @@ int pam_sm_setcred(pam_handle_t *pamh, int flags,
     pcs.pamh = pamh;
     retval = set_capabilities(&pcs);
     memset(&pcs, 0, sizeof(pcs));
-
+    if (retval < 0) {
+	return PAM_SYSTEM_ERR;
+    }
     return (retval ? PAM_SUCCESS:PAM_IGNORE);
 }
