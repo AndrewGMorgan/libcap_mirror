@@ -343,9 +343,9 @@ int cap_set_secbits(unsigned bits)
 /*
  * Attempt to raise the no new privs prctl value.
  */
-static void _cap_set_no_new_privs(struct syscaller_s *sc)
+static int _cap_set_no_new_privs(struct syscaller_s *sc)
 {
-    (void) _libcap_wprctl6(sc, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0);
+    return _libcap_wprctl6(sc, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0);
 }
 
 /*
@@ -422,13 +422,22 @@ static int _cap_set_mode(struct syscaller_s *sc, cap_mode_t flavor)
 
 	    /* just for "case CAP_MODE_NOPRIV:" */
 
-	    for (c = 0; cap_get_bound(c) >= 0; c++) {
-		(void) _cap_drop_bound(sc, c);
+	    /*
+	     * Attempt every step even if an earlier one fails, so a
+	     * partial failure never leaves the process with less
+	     * protection than before, but report any failure.
+	     */
+	    for (c = 0; c < cap_max_bits(); c++) {
+		if (_cap_drop_bound(sc, c) != 0) {
+		    ret = -1;
+		}
 	    }
 	    (void) cap_clear_flag(working, CAP_PERMITTED);
 
 	    /* for good measure */
-	    _cap_set_no_new_privs(sc);
+	    if (_cap_set_no_new_privs(sc) != 0) {
+		ret = -1;
+	    }
 	    break;
 	case CAP_MODE_HYBRID:
 	    ret = _cap_set_secbits(sc, 0);

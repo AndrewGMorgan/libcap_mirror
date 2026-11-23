@@ -63,6 +63,7 @@ endif
 endif
 
 sudotest: test
+	$(MAKE) run_nopriv_reject_test
 	$(MAKE) run_uns_test
 	$(MAKE) run_libcap_launch_test
 ifeq ($(PTHREADS),yes)
@@ -109,6 +110,12 @@ libcap_psx_test: libcap_psx_test.c $(DEPS)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) $< -o $@ $(LINKEXTRA) $(LIBPSXLIB) $(LIBCAPLIB)
 
 # privileged
+run_nopriv_reject_test: nopriv_reject_test
+	$(SUDO) ./nopriv_reject_test
+
+nopriv_reject_test: nopriv_reject_test.c $(DEPS)
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) $< -o $@ $(LINKEXTRA) $(LIBCAPLIB)
+
 uns_test: uns_test.c $(DEPS)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) $< -o $@ $(LINKEXTRA) $(LIBCAPLIB)
 
@@ -179,6 +186,6 @@ endif
 
 clean:
 	rm -f psx_test psx_concurrent_test libcap_psx_test libcap_launch_test
-	rm -f uns_test chroot_setter_test modes_test *~
+	rm -f uns_test chroot_setter_test modes_test nopriv_reject_test *~
 	rm -f libcap_launch_test libcap_psx_launch_test core noop
 	rm -f exploit noexploit exploit.o weaver.so b219174
