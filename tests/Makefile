@@ -53,6 +53,7 @@ endif
 	$(MAKE) -C ../progs tcapsh-static
 
 test:
+	$(MAKE) run_chroot_setter_test
 ifeq ($(PTHREADS),yes)
 	$(MAKE) run_psx_test run_libcap_psx_test run_psx_concurrent_test
 ifeq ($(SHARED),yes)
@@ -68,6 +69,12 @@ ifeq ($(PTHREADS),yes)
 endif
 
 # unprivileged
+run_chroot_setter_test: chroot_setter_test
+	./chroot_setter_test
+
+chroot_setter_test: chroot_setter_test.c $(DEPS)
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) $< -o $@ $(LINKEXTRA) $(LIBCAPLIB)
+
 run_psx_test: psx_test
 	./psx_test
 
@@ -157,6 +164,6 @@ endif
 
 clean:
 	rm -f psx_test psx_concurrent_test libcap_psx_test libcap_launch_test
-	rm -f uns_test *~
+	rm -f uns_test chroot_setter_test *~
 	rm -f libcap_launch_test libcap_psx_launch_test core noop
 	rm -f exploit noexploit exploit.o weaver.so b219174

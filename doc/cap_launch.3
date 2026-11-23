@@ -1,4 +1,4 @@
-.TH CAP_LAUNCH 3 "2021-08-01" "" "Linux Programmer's Manual"
+.TH CAP_LAUNCH 3 "2026-12-27" "" "Linux Programmer's Manual"
 .SH NAME
 cap_new_launcher, cap_func_launcher, cap_launcher_callback, \
 cap_launcher_set_mode, cap_launcher_set_iab, cap_launcher_set_chroot, \
@@ -138,7 +138,9 @@ launcher is.
 .sp
 .BR cap_launcher_set_chroot ()
 This function causes the launched program executable to be invoked
-inside a chroot \fIroot\fP directory.
+inside a chroot \fIroot\fP directory. A NULL \fIroot\fP clears any
+previous setting. On failure, -1 is returned and the previous setting
+is left unchanged.
 .sp
 .BR cap_launcher_setuid ()
 This function causes the launched program executable to be invoked
