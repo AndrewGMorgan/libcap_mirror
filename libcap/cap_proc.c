@@ -1124,7 +1124,9 @@ pid_t cap_launch(cap_launch_t attr, void *detail) {
 	}
 	waitpid(child, &ignored, 0);
 	child = -1;
-	my_errno = ECHILD;
+	if (n != sizeof(my_errno)) {
+	    my_errno = ECHILD;
+	}
 	break;
     }
 

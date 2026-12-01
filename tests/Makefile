@@ -96,6 +96,12 @@ run_uns_test: uns_test
 run_libcap_launch_test: libcap_launch_test noop ../progs/tcapsh-static
 	$(SUDO) ./libcap_launch_test
 
+run_launch_errno_test: launch_errno_test
+	./launch_errno_test
+
+launch_errno_test: launch_errno_test.c $(DEPS)
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) $< -o $@ $(LINKEXTRA) $(LIBCAPLIB)
+
 run_libcap_psx_launch_test: libcap_psx_launch_test ../progs/tcapsh-static
 	$(SUDO) ./libcap_psx_launch_test
 
