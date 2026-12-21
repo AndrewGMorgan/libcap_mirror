@@ -219,8 +219,15 @@ int main(int argc, char **argv)
 		}
 	    }
 
+	    errno = 0;
 	    cap_on_file = cap_get_file(*++arg);
 	    if (cap_on_file == NULL) {
+		if (errno != ENODATA && errno != ENOTSUP) {
+		    fprintf(stderr,
+			    "Failed to get capabilities of file '%s' (%s)\n",
+			    *arg, strerror(errno));
+		    exit(1);
+		}
 		cap_on_file = cap_init();
 		if (cap_on_file == NULL) {
 		    perror("unable to use missing capability");

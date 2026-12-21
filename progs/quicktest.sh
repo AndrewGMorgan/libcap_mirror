@@ -75,6 +75,19 @@ if [ $? -ne 0 ]; then
     exit 1
 fi
 
+# Verify should only treat a file as having no capabilities when that
+# is known to be the case, not when they can't be read.
+pass_capsh --uid=1 -- -c "./setcap -v -r ./tcapsh-static"
+fail_capsh --uid=1 -- -c "./setcap -v -r ./no-such-file"
+/bin/rm -rf noaccess
+mkdir -m 0700 noaccess && ln privileged noaccess/privileged
+if [ $? -ne 0 ]; then
+    echo "Failed to hide privileged file in a directory"
+    exit 1
+fi
+fail_capsh --uid=1 -- -c "./setcap -v -r ./noaccess/privileged"
+/bin/rm -rf noaccess
+
 # validate libcap modes:
 pass_capsh --inh=cap_chown --mode=PURE1E --print --inmode=PURE1E
 pass_capsh --mode=NOPRIV --print --inmode=NOPRIV
