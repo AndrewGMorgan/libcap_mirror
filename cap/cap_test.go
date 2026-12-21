@@ -326,3 +326,22 @@ func TestFuncLaunch(t *testing.T) {
 		}
 	}
 }
+
+func TestBitOfBounds(t *testing.T) {
+	c := NewSet()
+	limit := Value(words * 32)
+	if _, _, err := bitOf(Effective, limit-1); err != nil {
+		t.Errorf("bitOf(%d): got err=%v, want nil", limit-1, err)
+	}
+	for _, v := range []Value{limit, limit + 1} {
+		if _, _, err := bitOf(Effective, v); err != ErrBadValue {
+			t.Errorf("bitOf(%d): got err=%v, want ErrBadValue", v, err)
+		}
+		if _, err := c.GetFlag(Effective, v); err != ErrBadValue {
+			t.Errorf("GetFlag(%d): got err=%v, want ErrBadValue", v, err)
+		}
+		if err := c.SetFlag(Effective, true, v); err != ErrBadValue {
+			t.Errorf("SetFlag(%d): got err=%v, want ErrBadValue", v, err)
+		}
+	}
+}
