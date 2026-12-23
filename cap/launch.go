@@ -38,6 +38,9 @@ type Launcher struct {
 	mode       Mode
 
 	iab *IAB
+	// iabErr holds the reason the last SetIAB() value was not
+	// usable. If non-nil, .Launch() returns it.
+	iabErr error
 
 	chroot string
 }
@@ -158,14 +161,18 @@ func (attr *Launcher) SetMode(mode Mode) {
 // launched command. A nil value means the prevailing vectors of the
 // parent will be inherited. Note, a duplicate of the provided IAB
 // tuple is actually stored, so concurrent modification of the iab
-// value does not affect the launcher.
+// value does not affect the launcher. If iab is not nil, but is not a
+// valid IAB tuple (see cap.NewIAB()), .Launch() will fail.
 func (attr *Launcher) SetIAB(iab *IAB) {
 	if attr == nil {
 		return
 	}
 	attr.mu.Lock()
 	defer attr.mu.Unlock()
-	attr.iab, _ = iab.Dup()
+	attr.iab, attr.iabErr = nil, nil
+	if iab != nil {
+		attr.iab, attr.iabErr = iab.Dup()
+	}
 }
 
 // SetChroot specifies the chroot value to be used by the launched
@@ -409,6 +416,9 @@ func (attr *Launcher) Launch(data interface{}) (int, error) {
 	defer attr.mu.RUnlock()
 	if attr.callbackFn == nil && (attr.path == "" || len(attr.args) == 0) {
 		return -1, ErrLaunchFailed
+	}
+	if attr.path != "" && attr.iabErr != nil {
+		return -1, attr.iabErr
 	}
 
 	result := make(chan lResult)
