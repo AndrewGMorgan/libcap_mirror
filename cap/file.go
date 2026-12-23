@@ -154,7 +154,18 @@ func GetFd(file *os.File) (*Set, error) {
 
 // GetFile returns the file capabilities of a named file.
 func GetFile(path string) (*Set, error) {
-	p, err := syscall.BytePtrFromString(path)
+	// Pin the named file with a single resolution, then read the
+	// capability through the pinned descriptor. Symlinks are
+	// followed, as before: exec through a symlink applies the
+	// target's file capabilities. O_PATH never blocks on a FIFO
+	// or opens a device.
+	filed, err := syscall.Open(path, O_PATH|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer syscall.Close(filed)
+	stable := fmt.Sprint(procRoot, "/self/fd/", filed)
+	p, err := syscall.BytePtrFromString(stable)
 	if err != nil {
 		return nil, err
 	}
@@ -251,6 +262,9 @@ func specialFile(filed uintptr) bool {
 // setFiled sets the file capability of an open file descriptor.
 func (c *Set) setFiled(filed uintptr) error {
 	if c == nil {
+		if specialFile(filed) {
+			return ErrBadPath
+		}
 		if _, _, err := multisc.r6(syscall.SYS_FREMOVEXATTR, filed, uintptr(unsafe.Pointer(xattrNameCaps)), 0, 0, 0, 0); err != 0 {
 			return err
 		}
@@ -307,16 +321,16 @@ func (c *Set) SetFd(file *os.File) error {
 // Note, see the comment for SetFd() for some non-obvious behavior of
 // Linux for the Effective Flag on the modified file.
 func (c *Set) SetFile(path string) error {
-	filed, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if err == nil {
-		defer syscall.Close(filed)
-		return c.setFiled(uintptr(filed))
-	}
-
-	// Corner case: attempting to set a capability on a file not
-	// readable by the caller.
-
-	filed, err = syscall.Open(path, O_PATH|syscall.O_NOFOLLOW, 0)
+	// Resolve the path exactly once, pinning the inode with an
+	// O_PATH descriptor, and apply the capability through that
+	// pinned descriptor. The previous shape opened O_RDONLY first
+	// and, for a file the caller cannot read, resolved the path a
+	// second time with O_PATH: a regular-file swap in the window
+	// between the two resolutions landed the capability on the
+	// swapped inode. The O_RDONLY open also blocked indefinitely
+	// on a FIFO and performed a real device open before the
+	// regular-file check could reject either. O_PATH does neither.
+	filed, err := syscall.Open(path, O_PATH|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}

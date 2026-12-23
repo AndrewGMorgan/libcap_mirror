@@ -162,6 +162,23 @@ if [ $? -eq 0 ]; then
     exit 1
 fi
 
+# Setting a capability on a FIFO must fail promptly, not block
+# opening it.
+mkfifo capfifo
+timeout 5 ./setcap cap_setuid=ei ./capfifo
+rc=$?
+if [ $rc -eq 0 ] || [ $rc -eq 124 ]; then
+    echo "FAILED by setting a capability on a FIFO (or blocking on it)"
+    exit 1
+fi
+timeout 5 ./setcap -r ./capfifo
+rc=$?
+if [ $rc -eq 0 ] || [ $rc -eq 124 ]; then
+    echo "FAILED by removing a capability from a FIFO (or blocking on it)"
+    exit 1
+fi
+rm -f capfifo
+
 # Note, the bounding set (edited with --drop) only limits p
 # capabilities, not i's.
 pass_capsh --secbits=47 --inh=cap_setuid,cap_setgid --drop=cap_setuid \
