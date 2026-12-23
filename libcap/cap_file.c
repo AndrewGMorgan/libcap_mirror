@@ -207,6 +207,25 @@ static int _fcaps_save(struct vfs_ns_cap_data *rawvfscap, cap_t cap_d,
 }
 
 /*
+ * Format the /proc/self/fd path for an O_PATH pinned descriptor.
+ * While the fd remains open, this path names the pinned inode, so
+ * xattr operations through it act on exactly the file that was
+ * resolved and type-checked, with no second path resolution.
+ * fgetxattr/fsetxattr cannot be used on an O_PATH fd (EBADF), and
+ * reopening through the fdpath fails for files the caller cannot
+ * read, so the fdpath xattr form is used directly. The buffer size
+ * is sufficient to support a 160+ bit descriptor number.
+ */
+static int _fdpath(int fd, char *fdpath, size_t size)
+{
+    if (snprintf(fdpath, size, "/proc/self/fd/%d", fd) >= (int) size) {
+	errno = EINVAL;
+	return -1;
+    }
+    return 0;
+}
+
+/*
  * Get the capabilities of an open file, as specified by its file
  * descriptor.
  */
@@ -249,13 +268,33 @@ cap_t cap_get_file(const char *filename)
     result = cap_init();
     if (result) {
 	struct vfs_ns_cap_data rawvfscap;
-	int sizeofcaps;
+	char fdpath[64];
+	int sizeofcaps, fd, saved_errno;
 
 	_cap_debug("getting filename capabilities");
 
-	/* fill the capability sets via a system call */
-	sizeofcaps = getxattr(filename, XATTR_NAME_CAPS,
+	/*
+	 * Pin the named file with a single resolution, then read the
+	 * capability through the pinned descriptor. Symlinks are
+	 * followed, as before: exec through a symlink applies the
+	 * target's file capabilities. O_PATH never blocks on a FIFO
+	 * or opens a device.
+	 */
+	fd = open(filename, O_PATH|O_CLOEXEC);
+	if (fd < 0 || _fdpath(fd, fdpath, sizeof(fdpath)) != 0) {
+	    saved_errno = errno;
+	    if (fd >= 0) {
+		close(fd);
+	    }
+	    cap_free(result);
+	    errno = saved_errno;
+	    return NULL;
+	}
+	sizeofcaps = getxattr(fdpath, XATTR_NAME_CAPS,
 			      &rawvfscap, sizeof(rawvfscap));
+	saved_errno = errno;
+	close(fd);
+	errno = saved_errno;
 	if (sizeofcaps < ssizeof(rawvfscap.magic_etc)) {
 	    cap_free(result);
 	    result = NULL;
@@ -328,24 +367,22 @@ int cap_set_file(const char *filename, cap_t cap_d)
     int sizeofcaps;
     struct stat buf;
     char fdpath[64];
-    int fd, ret;
+    int fd, ret, saved_errno;
 
     _cap_debug("setting filename capabilities");
-    fd = open(filename, O_RDONLY|O_NOFOLLOW);
-    if (fd >= 0) {
-	ret = cap_set_fd(fd, cap_d);
-	close(fd);
-	return ret;
-    }
 
     /*
-     * Attempting to set a file capability on a file the process can't
-     * read the content of. This is considered a non-standard use case
-     * and the following (slower) code is complicated because it is
-     * trying to avoid a TOCTOU race condition.
+     * Resolve the path exactly once, pinning the inode with an
+     * O_PATH descriptor, and apply the capability through that
+     * pinned descriptor. The previous shape opened O_RDONLY first
+     * and, for a file the caller cannot read, resolved the path a
+     * second time with O_PATH: a regular-file swap in the window
+     * between the two resolutions landed the capability on the
+     * swapped inode. The O_RDONLY open also blocked indefinitely
+     * on a FIFO and performed a real device open before the
+     * regular-file check could reject either. O_PATH does neither.
      */
-
-    fd = open(filename, O_PATH|O_NOFOLLOW);
+    fd = open(filename, O_PATH|O_NOFOLLOW|O_CLOEXEC);
     if (fd < 0) {
 	_cap_debug("cannot find file at path [%s]", filename);
 	return -1;
@@ -353,7 +390,9 @@ int cap_set_file(const char *filename, cap_t cap_d)
     if (fstat(fd, &buf) != 0) {
 	_cap_debug("unable to stat file [%s] descriptor %d",
 		   filename, fd);
+	saved_errno = errno;
 	close(fd);
+	errno = saved_errno;
 	return -1;
     }
     if (S_ISLNK(buf.st_mode) || !S_ISREG(buf.st_mode)) {
@@ -364,15 +403,8 @@ int cap_set_file(const char *filename, cap_t cap_d)
 	return -1;
     }
 
-    /*
-     * While the fd remains open, this named file is locked to the
-     * origin regular file. The size of the fdpath variable is
-     * sufficient to support a 160+ bit number.
-     */
-    if (snprintf(fdpath, sizeof(fdpath), "/proc/self/fd/%d", fd)
-	>= sizeof(fdpath)) {
+    if (_fdpath(fd, fdpath, sizeof(fdpath)) != 0) {
 	_cap_debug("file descriptor too large %d", fd);
-	errno = EINVAL;
 	ret = -1;
 
     } else if (cap_d == NULL) {
@@ -389,7 +421,9 @@ int cap_set_file(const char *filename, cap_t cap_d)
 	ret = setxattr(fdpath, XATTR_NAME_CAPS, &rawvfscap,
 		       sizeofcaps, 0);
     }
+    saved_errno = errno;
     close(fd);
+    errno = saved_errno;
     return ret;
 }
 

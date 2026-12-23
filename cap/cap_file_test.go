@@ -6,7 +6,9 @@ package cap
 import (
 	"fmt"
 	"os"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestFiles(t *testing.T) {
@@ -73,5 +75,44 @@ func TestFiles(t *testing.T) {
 	lesser = nil
 	if err := lesser.SetFile(reg); err != nil {
 		t.Errorf("unable to remove file cap from %q: %v", reg, err)
+	}
+
+	// GetFile follows symlinks (exec semantics), even though
+	// SetFile refuses them.
+	lesser = NewSet()
+	lesser.SetFlag(Permitted, true, SETFCAP)
+	if err := lesser.SetFile(reg); err != nil {
+		t.Fatalf("unable to set lesser capabilities [%v] on %q: %v", lesser, reg, err)
+	}
+	if fc, err := GetFile(link); err != nil {
+		t.Errorf("unable to read file capability via symlink %q: %v", link, err)
+	} else if diff, err := fc.Cf(lesser); err != nil {
+		t.Errorf("error comparing symlink file capability got=[%v] want=[%v]: %v", fc, lesser, err)
+	} else if diff != 0 {
+		t.Errorf("symlink read capability [%v] != written one [%v]", fc, lesser)
+	}
+	lesser = nil
+	if err := lesser.SetFile(reg); err != nil {
+		t.Errorf("unable to remove file cap from %q: %v", reg, err)
+	}
+
+	// SetFile on a FIFO must reject promptly, not block opening it,
+	// for both set and delete.
+	fifo := fmt.Sprint(td, "/fifo")
+	if err := syscall.Mkfifo(fifo, 0600); err != nil {
+		t.Fatalf("unable to create fifo %q: %v", fifo, err)
+	}
+	done := make(chan error, 2)
+	go func() { done <- elev.SetFile(fifo) }()
+	go func() { var none *Set; done <- none.SetFile(fifo) }()
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-done:
+			if err != ErrBadPath {
+				t.Errorf("SetFile(fifo) = %v, want %v", err, ErrBadPath)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("SetFile(fifo) blocked")
+		}
 	}
 }
