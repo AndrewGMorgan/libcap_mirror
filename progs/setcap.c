@@ -172,7 +172,7 @@ int main(int argc, char **argv)
 
 	    int non_space = 0, j;
 	    for (j = 0; text[j]; j++) {
-		if (!isspace(text[j])) {
+		if (!isspace((unsigned char)text[j])) {
 		    non_space = 1;
 		    break;
 		}

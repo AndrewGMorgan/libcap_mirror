@@ -466,6 +466,38 @@ static int test_set_mode(void)
     return retval;
 }
 
+static int test_iab_text(void)
+{
+    static const char * const bad[] = {
+       "!", "^", "%", "cap_chown,!", "cap_chown,", ",", NULL
+    };
+    static const char * const good[] = {
+       "", "cap_chown", "!cap_chown", "^cap_chown,!%cap_setuid", NULL
+    };
+    int i, retval = 0;
+
+    for (i = 0; bad[i] != NULL; i++) {
+       cap_iab_t iab;
+       errno = 0;
+       iab = cap_iab_from_text(bad[i]);
+       if (iab != NULL || errno != EINVAL) {
+           printf("cap_iab_from_text(\"%s\") should fail with EINVAL\n",
+                  bad[i]);
+           cap_free(iab);
+           retval = -1;
+       }
+    }
+    for (i = 0; good[i] != NULL; i++) {
+       cap_iab_t iab = cap_iab_from_text(good[i]);
+       if (iab == NULL) {
+           printf("cap_iab_from_text(\"%s\") failed\n", good[i]);
+           retval = -1;
+       }
+       cap_free(iab);
+    }
+    return retval;
+}
+
 int main(int argc, char **argv) {
     int result = 0;
 
@@ -481,6 +513,9 @@ int main(int argc, char **argv) {
     printf("test_set_mode: being called\n");
     fflush(stdout);
     result = test_set_mode() | result;
+    printf("test_iab_text: being called\n");
+    fflush(stdout);
+    result = test_iab_text() | result;
     printf("test_alloc: being called\n");
     fflush(stdout);
     result = test_alloc() | result;

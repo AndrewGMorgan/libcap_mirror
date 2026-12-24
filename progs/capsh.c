@@ -898,7 +898,7 @@ int main(int argc, char *argv[], char *envp[])
 	      fprintf(stderr, "Too many groups specified (%d)\n", g_count);
 	      exit(1);
 	    }
-	    if (!isdigit(*ptr)) {
+	    if (!isdigit((unsigned char)*ptr)) {
 	      struct group *g, grp;
 	      if (getgrnam_r(ptr, &grp, buf, length, &g) || NULL == g) {
 		fprintf(stderr, "Failed to identify gid for group [%s]\n", ptr);

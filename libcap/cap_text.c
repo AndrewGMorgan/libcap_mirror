@@ -92,7 +92,7 @@ static int lookupname(char const **strp)
     } str;
 
     str.constp = *strp;
-    if (isdigit(*str.constp)) {
+    if (isdigit((unsigned char)*str.constp)) {
 	unsigned long n = strtoul(str.constp, &str.p, 0);
 	if (n >= __CAP_MAXBITS)
 	    return -1;
@@ -102,7 +102,7 @@ static int lookupname(char const **strp)
 	int c;
 	size_t len;
 
-	for (len=0; (c = str.constp[len]); ++len) {
+	for (len=0; (c = (unsigned char)str.constp[len]); ++len) {
 	    if (!(isalpha(c) || (c == '_'))) {
 		break;
 	    }
@@ -221,7 +221,7 @@ cap_t cap_from_text(const char *str)
 	/* cycle through list of actions */
 	do {
 	    _cap_debug("next char = '%c'", *str);
-	    if (*str && !isspace(*str)) {
+	    if (*str && !isspace((unsigned char)*str)) {
 		switch (*str++) {    /* Effective, Inheritable, Permitted */
 		case 'e':
 		    flags |= LIBCAP_EFF;
@@ -278,10 +278,10 @@ cap_t cap_from_text(const char *str)
 		}
 		flags = 0;                       /* reset the flags */
 		op = *str++;
-		if (!isalpha(*str))
+		if (!isalpha((unsigned char)*str))
 		    goto bad;
 	    }
-	} while (*str && !isspace(*str));
+	} while (*str && !isspace((unsigned char)*str));
 	_cap_debug("next clause");
     }
 
@@ -617,12 +617,16 @@ cap_iab_t cap_iab_from_text(const char *text)
 
 	    /* rest should be end or comma */
 	    if (*text == '\0') {
+		flags = 0;
 		break;
 	    }
-	    if (*text != ',') {
+	    if (*text != ',' || *(text + 1) == '\0') {
 		goto cleanup;
 	    }
 	    flags = 0;
+	}
+	if (flags != 0) {
+	    goto cleanup;
 	}
     }
     return iab;
