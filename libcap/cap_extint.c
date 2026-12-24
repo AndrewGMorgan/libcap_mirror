@@ -161,6 +161,13 @@ cap_t cap_copy_int(const void *cap_ext)
        return NULL;
 
     blen = export->length_of_capset;
+    if (blen > CAP_SET_SIZE) {
+	/* External sets wider than this build understands would be
+	 * silently truncated to the first CAP_SET_SIZE bytes per set;
+	 * fail closed instead of dropping capability bits. */
+	errno = EINVAL;
+	return NULL;
+    }
     for (set=0; set<NUMBER_OF_CAP_SETS; ++set) {
 	unsigned blk;
 	int bno = 0;
@@ -195,7 +202,7 @@ cap_t cap_copy_int_check(const void *cap_ext, ssize_t length)
     const struct cap_ext_struct *export =
 	(const struct cap_ext_struct *) cap_ext;
 
-    if (length < 1+CAP_EXT_MAGIC_SIZE) {
+    if (export == NULL || length < 1+CAP_EXT_MAGIC_SIZE) {
 	errno = EINVAL;
 	return NULL;
     }
