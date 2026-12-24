@@ -156,10 +156,6 @@ cap_t cap_copy_int(const void *cap_ext)
 	return NULL;
     }
 
-    /* Obtain a new internal capability set */
-    if (!(cap_d = cap_init()))
-       return NULL;
-
     blen = export->length_of_capset;
     if (blen > CAP_SET_SIZE) {
 	/* External sets wider than this build understands would be
@@ -168,6 +164,11 @@ cap_t cap_copy_int(const void *cap_ext)
 	errno = EINVAL;
 	return NULL;
     }
+
+    /* Obtain a new internal capability set */
+    if (!(cap_d = cap_init()))
+       return NULL;
+
     for (set=0; set<NUMBER_OF_CAP_SETS; ++set) {
 	unsigned blk;
 	int bno = 0;
