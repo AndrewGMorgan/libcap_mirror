@@ -1069,7 +1069,7 @@ int main(int argc, char *argv[], char *envp[])
 			argv[i] + 8);
 		exit(1);
 	    }
-	    if (!cap_get_ambient(cap)) {
+	    if (cap_get_ambient(cap) <= 0) {
 		fprintf(stderr, "cap[%s] not in ambient vector\n", argv[i]+8);
 		exit(1);
 	    }
@@ -1080,7 +1080,7 @@ int main(int argc, char *argv[], char *envp[])
 			argv[i] + 8);
 		exit(1);
 	    }
-	    if (!cap_get_bound(cap)) {
+	    if (cap_get_bound(cap) <= 0) {
 		fprintf(stderr, "cap[%s] not in bounding vector\n", argv[i]+8);
 		exit(1);
 	    }
