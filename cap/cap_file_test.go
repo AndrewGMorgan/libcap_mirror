@@ -4,6 +4,7 @@
 package cap
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"sync"
@@ -126,6 +127,17 @@ func TestFileNSOwner(t *testing.T) {
 			t.Errorf("uid=%d: failed to pack: %v", uid, err)
 			continue
 		}
+		if uid == 0 {
+			var raw2 vfsCaps2
+			if len(d) != binary.Size(raw2) {
+				t.Fatalf("packFileCap(nsRoot=%d) len=%d, want %d", uid, len(d), binary.Size(raw2))
+			}
+		} else {
+			var raw3 vfsCaps3
+			if len(d) != binary.Size(raw3) {
+				t.Fatalf("packFileCap(nsRoot=%d) len=%d, want %d", uid, len(d), binary.Size(raw3))
+			}
+		}
 		got, err := digestFileCap(d, len(d), nil)
 		if err != nil {
 			t.Errorf("uid=%d: failed to digest [% x]: %v", uid, d, err)
@@ -136,8 +148,8 @@ func TestFileNSOwner(t *testing.T) {
 		}
 	}
 	c.SetNSOwner(-1)
-	if _, err := c.packFileCap(); err != ErrBadSet {
-		t.Errorf("uid=-1: got=%v, want=%v", err, ErrBadSet)
+	if _, err := c.packFileCap(); err != ErrBadValue {
+		t.Errorf("uid=-1: got=%v, want=%v", err, ErrBadValue)
 	}
 }
 
@@ -204,5 +216,23 @@ func TestSetFdConcurrentMutation(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		close(stop)
 		t.Fatal("file capability calls deadlocked with a concurrent Set mutation")
+	}
+}
+
+func TestSpecialFileFailsClosed(t *testing.T) {
+	if !specialFile(^uintptr(0)) {
+		t.Fatal("specialFile(invalid fd) returned false, want true")
+	}
+}
+
+func TestDigestFileCapExactSize(t *testing.T) {
+	var buf [24]byte
+	binary.LittleEndian.PutUint32(buf[0:4], vfsCapRevision1)
+	if _, err := digestFileCap(buf[:], 20, nil); err != ErrBadSize {
+		t.Errorf("digestFileCap(v1, 20 bytes) = %v, want %v", err, ErrBadSize)
+	}
+	binary.LittleEndian.PutUint32(buf[0:4], vfsCapRevision2)
+	if _, err := digestFileCap(buf[:], 24, nil); err != ErrBadSize {
+		t.Errorf("digestFileCap(v2, 24 bytes) = %v, want %v", err, ErrBadSize)
 	}
 }

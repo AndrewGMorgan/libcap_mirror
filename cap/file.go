@@ -98,6 +98,9 @@ func digestFileCap(d []byte, sz int, err error) (*Set, error) {
 	b.Seek(0, io.SeekStart)
 	switch magicEtc & vfsCapRevisionMask {
 	case vfsCapRevision1:
+		if sz != binary.Size(raw1) {
+			return nil, ErrBadSize
+		}
 		if err = binary.Read(b, binary.LittleEndian, &raw1); err != nil {
 			return nil, err
 		}
@@ -108,6 +111,9 @@ func digestFileCap(d []byte, sz int, err error) (*Set, error) {
 			c.flat[0][Effective] = data.Inheritable | data.Permitted
 		}
 	case vfsCapRevision2:
+		if sz != binary.Size(raw2) {
+			return nil, ErrBadSize
+		}
 		if err = binary.Read(b, binary.LittleEndian, &raw2); err != nil {
 			return nil, err
 		}
@@ -119,6 +125,9 @@ func digestFileCap(d []byte, sz int, err error) (*Set, error) {
 			}
 		}
 	case vfsCapRevision3:
+		if sz != binary.Size(raw3) {
+			return nil, ErrBadSize
+		}
 		if err = binary.Read(b, binary.LittleEndian, &raw3); err != nil {
 			return nil, err
 		}
@@ -208,7 +217,7 @@ func (c *Set) packFileCapLocked() ([]byte, error) {
 	switch words {
 	case 1:
 		if c.nsRoot != 0 {
-			return nil, ErrBadSet // nsRoot not supported for single DWORD caps.
+			return nil, ErrBadValue // nsRoot not supported for single DWORD caps.
 		}
 		magic = vfsCapRevision1
 	case 2:
@@ -217,7 +226,7 @@ func (c *Set) packFileCapLocked() ([]byte, error) {
 			break
 		}
 		if !validID(c.nsRoot) {
-			return nil, ErrBadSet
+			return nil, ErrBadValue
 		}
 		magic = vfsCapRevision3
 	}
@@ -253,7 +262,7 @@ func (c *Set) packFileCapLocked() ([]byte, error) {
 func specialFile(filed uintptr) bool {
 	var stat syscall.Stat_t
 	if err := syscall.Fstat(int(filed), &stat); err != nil {
-		return false
+		return true
 	}
 	return (stat.Mode & syscall.S_IFMT) != syscall.S_IFREG
 }
