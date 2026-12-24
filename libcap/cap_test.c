@@ -254,6 +254,63 @@ drop_c:
     return retval;
 }
 
+static int test_copy_int(void)
+{
+    int retval = 0;
+    cap_t c, d;
+    char *ext;
+    ssize_t size;
+
+    /* NULL external set must fail closed, not dereference cap_ext. */
+    errno = 0;
+    if (cap_copy_int_check(NULL, 64) != NULL || errno != EINVAL) {
+	printf("cap_copy_int_check(NULL) should fail with EINVAL\n");
+	retval = -1;
+    }
+
+    c = cap_init();
+    if (c == NULL) {
+	perror("test_copy_int failed to allocate a set");
+	return -1;
+    }
+    size = cap_size(c);
+    ext = malloc(size);
+    if (ext == NULL || cap_copy_ext(ext, c, size) != size) {
+	printf("test_copy_int failed to export a set\n");
+	free(ext);
+	retval = -1;
+	goto drop_c;
+    }
+
+    /* A valid external set still round-trips. */
+    d = cap_copy_int_check(ext, size);
+    if (d == NULL || cap_compare(c, d)) {
+	printf("cap_copy_int_check(valid) should round-trip\n");
+	retval = -1;
+    }
+    if (d != NULL && cap_free(d)) {
+	perror("test_copy_int failed to free imported set");
+	retval = -1;
+    }
+
+    /* Byte 4 is length_of_capset, after the 4-byte magic.  An
+     * oversized value must be rejected, not silently truncated. */
+    ext[4] = (char) 0xff;
+    errno = 0;
+    if (cap_copy_int(ext) != NULL || errno != EINVAL) {
+	printf("cap_copy_int(oversized) should fail with EINVAL\n");
+	retval = -1;
+    }
+
+    free(ext);
+drop_c:
+    if (cap_free(c)) {
+	perror("test_copy_int failed to free set");
+	retval = -1;
+    }
+    return retval;
+}
+
 static int test_prctl(void)
 {
     int ret, retval=0;
@@ -284,6 +341,9 @@ int main(int argc, char **argv) {
     printf("test_alloc: being called\n");
     fflush(stdout);
     result = test_alloc() | result;
+    printf("test_copy_int: being called\n");
+    fflush(stdout);
+    result = test_copy_int() | result;
     printf("test_prctl: being called\n");
     fflush(stdout);
     result = test_prctl() | result;
