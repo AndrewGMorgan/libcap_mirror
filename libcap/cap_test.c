@@ -269,6 +269,39 @@ static int test_prctl(void)
     return retval;
 }
 
+static int test_cap_from_name(void)
+{
+    cap_value_t v = -1;
+    int retval = 0;
+    static const char * const bad[] = {
+	"cap_sys_admin=ep", "cap_sys_admin ", "21garbage", "0x15junk",
+	"cap_sys_admin,cap_chown", "cap_nope", "", NULL
+    };
+    int i;
+
+    if (cap_from_name("cap_sys_admin", &v) != 0 || v != CAP_SYS_ADMIN) {
+	printf("cap_from_name(cap_sys_admin) failed\n");
+	retval = -1;
+    }
+    if (cap_from_name("21", &v) != 0 || v != CAP_SYS_ADMIN) {
+	printf("cap_from_name(21) failed\n");
+	retval = -1;
+    }
+    for (i = 0; bad[i] != NULL; i++) {
+	errno = 0;
+	if (cap_from_name(bad[i], &v) != -1 || errno != EINVAL) {
+	    printf("cap_from_name(%s) should fail with EINVAL\n", bad[i]);
+	    retval = -1;
+	}
+    }
+    errno = 0;
+    if (cap_from_name(NULL, &v) != -1 || errno != EINVAL) {
+	printf("cap_from_name(NULL) should fail with EINVAL\n");
+	retval = -1;
+    }
+    return retval;
+}
+
 int main(int argc, char **argv) {
     int result = 0;
 
@@ -287,6 +320,9 @@ int main(int argc, char **argv) {
     printf("test_prctl: being called\n");
     fflush(stdout);
     result = test_prctl() | result;
+    printf("test_cap_from_name: being called\n");
+    fflush(stdout);
+    result = test_cap_from_name() | result;
     printf("tested\n");
     fflush(stdout);
 
