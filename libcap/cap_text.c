@@ -299,10 +299,19 @@ int cap_from_name(const char *name, cap_value_t *value_p)
 {
     int n;
 
-    if (((n = lookupname(&name)) >= 0) && (value_p != NULL)) {
+    if (name == NULL) {
+	errno = EINVAL;
+	return -1;
+    }
+    n = lookupname(&name);
+    if (n < 0 || *name != '\0') {
+	errno = EINVAL;
+	return -1;
+    }
+    if (value_p != NULL) {
 	*value_p = (unsigned) n;
     }
-    return -(n < 0);
+    return 0;
 }
 
 /*
