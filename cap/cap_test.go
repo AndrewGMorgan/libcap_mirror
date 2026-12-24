@@ -367,3 +367,27 @@ func TestIABFillInvalidFlag(t *testing.T) {
 		t.Errorf("IAB.Fill(invalid flag)=%v, want %v", err, ErrBadValue)
 	}
 }
+
+func TestLaunchInvalidIAB(t *testing.T) {
+	if !LaunchSupported {
+		t.Skip("launching not supported")
+	}
+	launcher := NewLauncher("/proc/self/exe", []string{"cap.test", "-test.run=^$"}, nil)
+	launch := func() error {
+		pid, err := launcher.Launch(nil)
+		if err == nil {
+			_, err = syscall.Wait4(pid, nil, 0, nil)
+		}
+		return err
+	}
+
+	launcher.SetIAB(&IAB{})
+	if err := launch(); err != ErrBadValue {
+		t.Errorf("launch with invalid IAB: got=%v, want=%v", err, ErrBadValue)
+	}
+	// A nil value restores the default of inheriting from the parent.
+	launcher.SetIAB(nil)
+	if err := launch(); err != nil {
+		t.Errorf("launch with nil IAB failed: %v", err)
+	}
+}

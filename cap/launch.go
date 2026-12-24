@@ -158,14 +158,24 @@ func (attr *Launcher) SetMode(mode Mode) {
 // launched command. A nil value means the prevailing vectors of the
 // parent will be inherited. Note, a duplicate of the provided IAB
 // tuple is actually stored, so concurrent modification of the iab
-// value does not affect the launcher.
+// value does not affect the launcher. If iab is not nil, but is
+// invalid, then Launch() will fail.
 func (attr *Launcher) SetIAB(iab *IAB) {
 	if attr == nil {
 		return
 	}
 	attr.mu.Lock()
 	defer attr.mu.Unlock()
-	attr.iab, _ = iab.Dup()
+	if iab == nil {
+		attr.iab = nil
+		return
+	}
+	dup, err := iab.Dup()
+	if err != nil {
+		// Hold an invalid value, for Launch() to reject.
+		dup = &IAB{}
+	}
+	attr.iab = dup
 }
 
 // SetChroot specifies the chroot value to be used by the launched
@@ -326,6 +336,9 @@ func launch(result chan<- lResult, attr *Launcher, data interface{}, quit chan<-
 		}
 	}
 	if attr.iab != nil {
+		if err = attr.iab.good(); err != nil {
+			goto abort
+		}
 		// Note, since .iab is a private copy we don't need to
 		// lock it around this call.
 		if err = singlesc.iabSetProc(attr.iab); err != nil {
