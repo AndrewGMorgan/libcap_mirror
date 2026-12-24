@@ -216,6 +216,9 @@ func (c *Set) packFileCapLocked() ([]byte, error) {
 			magic = vfsCapRevision2
 			break
 		}
+		if !validID(c.nsRoot) {
+			return nil, ErrBadSet
+		}
 		magic = vfsCapRevision3
 	}
 	if magic == 0 {
@@ -240,7 +243,7 @@ func (c *Set) packFileCapLocked() ([]byte, error) {
 		binary.Write(b, binary.LittleEndian, f[Inheritable])
 	}
 	if c.nsRoot != 0 {
-		binary.Write(b, binary.LittleEndian, c.nsRoot)
+		binary.Write(b, binary.LittleEndian, uint32(c.nsRoot))
 	}
 	return b.Bytes(), nil
 }

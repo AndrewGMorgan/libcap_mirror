@@ -114,6 +114,33 @@ func TestFileEffectiveInvariant(t *testing.T) {
 	}
 }
 
+func TestFileNSOwner(t *testing.T) {
+	c := NewSet()
+	if err := c.SetFlag(Permitted, true, CHOWN); err != nil {
+		t.Fatal(err)
+	}
+	for _, uid := range []int{0, 1, 1000} {
+		c.SetNSOwner(uid)
+		d, err := c.packFileCap()
+		if err != nil {
+			t.Errorf("uid=%d: failed to pack: %v", uid, err)
+			continue
+		}
+		got, err := digestFileCap(d, len(d), nil)
+		if err != nil {
+			t.Errorf("uid=%d: failed to digest [% x]: %v", uid, d, err)
+			continue
+		}
+		if err := same(got, c); err != nil {
+			t.Errorf("uid=%d: %v", uid, err)
+		}
+	}
+	c.SetNSOwner(-1)
+	if _, err := c.packFileCap(); err != ErrBadSet {
+		t.Errorf("uid=-1: got=%v, want=%v", err, ErrBadSet)
+	}
+}
+
 func TestSetFdConcurrentMutation(t *testing.T) {
 	f, err := os.CreateTemp(t.TempDir(), "setfd-deadlock-")
 	if err != nil {
