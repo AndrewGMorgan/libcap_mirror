@@ -5,6 +5,34 @@ import (
 	"testing"
 )
 
+func TestFlagBounds(t *testing.T) {
+	c := NewSet()
+	if _, err := c.GetFlag(Effective, Value(words*32)); err != ErrBadValue {
+		t.Errorf("GetFlag(words*32)=%v, want %v", err, ErrBadValue)
+	}
+	if err := c.SetFlag(Effective, true, Value(words*32)); err != ErrBadValue {
+		t.Errorf("SetFlag(words*32)=%v, want %v", err, ErrBadValue)
+	}
+	if err := c.SetFlag(Flag(Inheritable+1), true, CHOWN); err != ErrBadValue {
+		t.Errorf("SetFlag(invalid flag)=%v, want %v", err, ErrBadValue)
+	}
+	last := Value(words*32 - 1)
+	if err := c.SetFlag(Effective, true, last); err != nil {
+		t.Errorf("SetFlag(last valid bit)=%v, want nil", err)
+	}
+	if raised, err := c.GetFlag(Effective, last); err != nil || !raised {
+		t.Errorf("GetFlag(last valid bit)=%v, %v, want true, nil", raised, err)
+	}
+}
+
+func TestIABFillInvalidFlag(t *testing.T) {
+	iab := NewIAB()
+	c := NewSet()
+	if err := iab.Fill(Inh, c, Flag(Inheritable+1)); err != ErrBadValue {
+		t.Errorf("IAB.Fill(invalid flag)=%v, want %v", err, ErrBadValue)
+	}
+}
+
 func TestAllMask(t *testing.T) {
 	oldMask := maxValues
 	oldWords := words
