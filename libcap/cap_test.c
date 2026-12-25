@@ -140,7 +140,7 @@ static int test_alloc(void)
 {
     int retval = 0;
     cap_t c;
-    cap_iab_t iab;
+    cap_iab_t iab, same;
     cap_launch_t launcher;
     char *old_root;
 
@@ -181,6 +181,14 @@ static int test_alloc(void)
     iab = cap_launcher_set_iab(launcher, cap_iab_init());
     if (iab == NULL) {
 	printf("unable to recover iab in launcher\n");
+	fflush(stdout);
+	retval = -1;
+	goto drop_launcher;
+    }
+    same = cap_launcher_set_iab(launcher, NULL);
+    if (same == NULL || cap_launcher_set_iab(launcher, same) != NULL ||
+	cap_launcher_set_iab(launcher, same) != NULL) {
+	printf("same iab was returned while still owned by launcher\n");
 	fflush(stdout);
 	retval = -1;
 	goto drop_launcher;
