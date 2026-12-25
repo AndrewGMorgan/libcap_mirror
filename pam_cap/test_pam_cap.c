@@ -253,6 +253,15 @@ int main(int argc, char *argv[]) {
 	exit(1);
     }
 
+    iab_text = read_capabilities_for_user("alpha", "./longline.conf");
+    if (iab_text == NULL || strcmp(iab_text, "!cap_chown") != 0) {
+	printf("./longline.conf should give !cap_chown: got=%s\n",
+	       iab_text ? iab_text : "(nothing)");
+	free(iab_text);
+	exit(1);
+    }
+    free(iab_text);
+
     /*
      * Start out with a cleared inheritable set.
      */
