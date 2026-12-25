@@ -31,6 +31,8 @@
 #include "psx_syscall.h"
 #include "libpsx.h"
 
+#define PSX_SIG 33
+
 #ifdef _PSX_DEBUG_MEMORY
 
 static void *_psx_calloc(const char *file, const int line,
@@ -143,12 +145,36 @@ static void psx_syscall_start(void)
      *
      *   https://github.com/golang/go/issues/42494
      */
-    psx_tracker.psx_sig = 33;
+    psx_tracker.psx_sig = PSX_SIG;
     psx_tracker.actions = calloc(2, psx_actions_size());
     psx_set_map(256);
     atexit(_psx_cleanup);
     pthread_atfork(NULL, NULL, _psx_new_proc);
     psx_tracker.initialized = 1;
+}
+
+static __thread sigset_t psx_lock_saved_mask;
+static __thread int psx_lock_mask_saved;
+
+/*
+ * The signal handler takes this same lock. Block the signal while the
+ * lock is held so the handler cannot interrupt its owner and spin
+ * forever trying to acquire it.
+ */
+static void psx_block_sig(sigset_t *saved)
+{
+    sigset_t mask;
+    unsigned long *words = (unsigned long *) &mask;
+
+    sigemptyset(&mask);
+    words[(PSX_SIG - 1) / (8 * sizeof(unsigned long))] |=
+	1UL << ((PSX_SIG - 1) % (8 * sizeof(unsigned long)));
+    syscall(SYS_rt_sigprocmask, SIG_BLOCK, &mask, saved, _NSIG / 8);
+}
+
+static void psx_restore_sig(sigset_t *saved)
+{
+    syscall(SYS_rt_sigprocmask, SIG_SETMASK, saved, NULL, _NSIG / 8);
 }
 
 /*
@@ -158,6 +184,8 @@ static void psx_syscall_start(void)
  */
 __attribute__((visibility ("hidden"))) void psx_lock(void)
 {
+    psx_block_sig(&psx_lock_saved_mask);
+    psx_lock_mask_saved = 1;
     _psx_mu_lock(&psx_tracker.state_mu);
     if (!psx_tracker.initialized) {
 	_psx_proc_start();
@@ -171,6 +199,10 @@ __attribute__((visibility ("hidden"))) void psx_lock(void)
 __attribute__((visibility ("hidden"))) void psx_unlock(void)
 {
     _psx_mu_unlock(&psx_tracker.state_mu);
+    if (psx_lock_mask_saved) {
+	psx_restore_sig(&psx_lock_saved_mask);
+	psx_lock_mask_saved = 0;
+    }
 }
 
 /*
@@ -180,7 +212,9 @@ __attribute__((visibility ("hidden"))) void psx_unlock(void)
  */
 __attribute__((visibility ("hidden"))) void psx_cond_wait(void)
 {
-    _psx_mu_cond_wait(&psx_tracker.state_mu);
+    psx_unlock();
+    sched_yield();
+    psx_lock();
 }
 
 /*
