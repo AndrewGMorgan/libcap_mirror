@@ -373,6 +373,9 @@ func (iab *IAB) Fill(vec Vector, c *Set, flag Flag) error {
 	if err := iab.good(); err != nil {
 		return err
 	}
+	if flag > Inheritable {
+		return ErrBadValue
+	}
 	// work with a copy to avoid potential deadlock.
 	s, err := c.Dup()
 	if err != nil {
