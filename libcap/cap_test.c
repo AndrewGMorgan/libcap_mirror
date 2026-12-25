@@ -211,6 +211,17 @@ static int test_alloc(void)
 	fflush(stderr);
 	retval = -1;
     }
+    old_root = cap_proc_root(NULL);
+    if (old_root == NULL || strcmp(old_root, "/proc") != 0) {
+	printf("bad queried proc_root [%s]\n", old_root ? old_root : "NULL");
+	fflush(stdout);
+	retval = -1;
+    }
+    if (cap_free(old_root)) {
+	perror("unable to free queried proc root");
+	fflush(stderr);
+	retval = -1;
+    }
     if (retval) {
 	goto drop_launcher;
     }
