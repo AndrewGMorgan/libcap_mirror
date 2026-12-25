@@ -73,13 +73,17 @@ testlink: test.o pam_cap.o
 incapable.conf:
 	echo "^cap_setuid  alpha" > $@ && chmod o+w $@
 
-test: testlink test_pam_cap pam_cap.so incapable.conf
+# One rule, longer than any fixed size line buffer is likely to be.
+longline.conf:
+	awk 'BEGIN { printf "!cap_chown"; for (i = 0; i < 2000; i++) printf " user%04d", i; print " alpha" }' > $@
+
+test: testlink test_pam_cap pam_cap.so incapable.conf longline.conf
 	./test_pam_cap
 	LD_LIBRARY_PATH=../libcap ./pam_cap.so
 	LD_LIBRARY_PATH=../libcap ./pam_cap.so --help
 	@echo "module can be run as an executable!"
 
-sudotest: test_pam_cap incapable.conf
+sudotest: test_pam_cap incapable.conf longline.conf
 	$(SUDO) ./test_pam_cap root 0x0 0x0 0x0 config=./capability.conf
 	$(SUDO) ./test_pam_cap root 0x0 0x0 0x0 config=./sudotest.conf
 	$(SUDO) ./test_pam_cap alpha 0x0 0x0 0x0 config=./capability.conf
@@ -87,7 +91,8 @@ sudotest: test_pam_cap incapable.conf
 	$(SUDO) ./test_pam_cap beta 0x0 0x1 0x0 config=./sudotest.conf
 	$(SUDO) ./test_pam_cap gamma 0x0 0x0 0x81 config=./sudotest.conf
 	$(SUDO) ./test_pam_cap delta 0x41 0x80 0x41 config=./sudotest.conf
+	$(SUDO) ./test_pam_cap alpha 0x0 0x1 0x0 config=./longline.conf
 
 clean:
 	rm -f *.o *.so testlink lazylink.so test_pam_cap pam_cap_linkopts *~
-	rm -f LIBCAP incapable.conf
+	rm -f LIBCAP incapable.conf longline.conf

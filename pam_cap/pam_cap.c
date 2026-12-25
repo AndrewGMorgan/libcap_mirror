@@ -30,7 +30,6 @@
 #include <security/_pam_macros.h>
 
 #define USER_CAP_FILE           "/etc/security/capability.conf"
-#define CAP_FILE_BUFFER_SIZE    4096
 #define CAP_FILE_DELIMITERS     " \t\n"
 
 /*
@@ -92,7 +91,8 @@ static int load_groups(const char *user, char ***groups, int *groups_n) {
 static char *read_capabilities_for_user(const char *user, const char *source)
 {
     char *cap_string = NULL;
-    char buffer[CAP_FILE_BUFFER_SIZE], *line;
+    char *buffer = NULL, *line;
+    size_t buffer_size = 0;
     char **groups;
     int groups_n;
     FILE *cap_file;
@@ -129,12 +129,16 @@ static char *read_capabilities_for_user(const char *user, const char *source)
 	}
     }
 
+    /*
+     * Lines can be of any length. The remainder of a long line must
+     * never be mistaken for the start of another one.
+     */
     int found_one = 0;
-    while (!found_one &&
-	   (line = fgets(buffer, CAP_FILE_BUFFER_SIZE, cap_file))) {
+    while (!found_one && getline(&buffer, &buffer_size, cap_file) != -1) {
 	const char *cap_text;
 
 	char *next = NULL;
+	line = buffer;
 	cap_text = strtok_r(line, CAP_FILE_DELIMITERS, &next);
 
 	if (cap_text == NULL) {
@@ -195,7 +199,10 @@ close_out_file:
     fclose(cap_file);
 
 defer:
-    memset(buffer, 0, CAP_FILE_BUFFER_SIZE);
+    if (buffer != NULL) {
+	memset(buffer, 0, buffer_size);
+	_pam_drop(buffer);
+    }
 
     int i;
     for (i = 0; i < groups_n; i++) {
