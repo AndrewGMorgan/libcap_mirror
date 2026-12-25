@@ -905,6 +905,10 @@ cap_iab_t cap_launcher_set_iab(cap_launch_t attr, cap_iab_t iab)
     }
     _cap_mu_lock(&attr->mutex);
     cap_iab_t old = attr->iab;
+    if (old == iab) {
+	_cap_mu_unlock(&attr->mutex);
+	return NULL;
+    }
     attr->iab = iab;
     if (old != NULL) {
 	_cap_mu_unlock(&old->mutex);
