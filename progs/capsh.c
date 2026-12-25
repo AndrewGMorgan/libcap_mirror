@@ -777,6 +777,7 @@ int main(int argc, char *argv[], char *envp[])
 	    child = fork();
 	    if (child < 0) {
 		perror("unable to fork()");
+		exit(1);
 	    } else if (!child) {
 		sleep(value);
 		exit(0);
@@ -788,7 +789,7 @@ int main(int argc, char *argv[], char *envp[])
 
 	    value = nonneg_uint(argv[i]+9, "invalid --killit signo value",
 				NULL);
-	    if (!child) {
+	    if (child <= 0) {
 		fprintf(stderr, "no forked process to kill\n");
 		exit(1);
 	    }
