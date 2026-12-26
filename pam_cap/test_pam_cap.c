@@ -33,7 +33,7 @@ const char *test_users[] = {
  *  delta four  five six seven [eight]
  */
 
-static char *test_user;
+static const char *test_user;
 
 int pam_get_user(pam_handle_t *pamh, const char **user, const char *prompt) {
     *user = test_user;
@@ -340,6 +340,45 @@ static int test_config_lines(void) {
     return status;
 }
 
+/* Verify which users "autoauth" accepts when no config rule matches. */
+static int test_autoauth(void) {
+    static struct {
+	const char *user;
+	const char *args[4];
+	int want;
+    } vs[] = {
+	{ "alpha", { "config=/dev/null", NULL }, PAM_IGNORE },
+	{ "alpha", { "config=/dev/null", "autoauth", NULL }, PAM_SUCCESS },
+	{ "alpha", { "config=/dev/null", "autoauth", "nonuser", NULL },
+	  PAM_SUCCESS },
+	{ "zeta", { "config=/dev/null", NULL }, PAM_IGNORE },
+	{ "zeta", { "config=/dev/null", "nonuser", NULL }, PAM_IGNORE },
+	{ "zeta", { "config=/dev/null", "autoauth", NULL }, PAM_IGNORE },
+	{ "zeta", { "config=/dev/null", "autoauth", "nonuser", NULL },
+	  PAM_SUCCESS },
+	{ NULL, { NULL }, 0 }
+    };
+    /* The pam_get_user() above ignores the handle, but it can't be NULL. */
+    pam_handle_t *pamh = (pam_handle_t *) vs;
+    int i, status = 0;
+
+    for (i = 0; vs[i].user != NULL; i++) {
+	int argc, got;
+
+	for (argc = 0; vs[i].args[argc] != NULL; argc++);
+
+	test_user = vs[i].user;
+	got = pam_sm_authenticate(pamh, 0, argc, vs[i].args);
+	if (got != vs[i].want) {
+	    printf("test_autoauth[%d]: user=%s got=%d, want=%d\n",
+		   i, vs[i].user, got, vs[i].want);
+	    status = 1;
+	}
+    }
+    test_user = NULL;
+    return status;
+}
+
 /*
  * args: user a b i config-args...
  */
@@ -385,6 +424,9 @@ int main(int argc, char *argv[]) {
     }
     free(iab_text);
     if (test_config_lines()) {
+	exit(1);
+    }
+    if (test_autoauth()) {
 	exit(1);
     }
 

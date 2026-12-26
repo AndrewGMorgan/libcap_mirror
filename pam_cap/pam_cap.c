@@ -540,6 +540,11 @@ int pam_sm_authenticate(pam_handle_t *pamh, int flags,
 	return PAM_AUTH_ERR;
     }
 
+    if (autoauth && !pcs.unknown_user_ok && getpwnam(pcs.user) == NULL) {
+	D(("autoauth does not cover unknown user [%s]", pcs.user));
+	autoauth = 0;
+    }
+
     conf_caps =	read_capabilities_for_user(pcs.user,
 					   pcs.conf_filename
 					   ? pcs.conf_filename:USER_CAP_FILE,
