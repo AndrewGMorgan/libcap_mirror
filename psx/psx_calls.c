@@ -183,7 +183,7 @@ static void psx_posix_syscall_actor(int signum, siginfo_t *info, void *ignore) {
 	psx_unlock();
 	actions = psx_tracker.actions;
 	chained_actor = (void *) actions->chained_action.sa_handler;
-	if (chained_actor != 0) {
+	if (chained_actor != 0 && (void *) chained_actor != (void *) SIG_IGN) {
 	    chained_actor(signum, info, ignore);
 	}
 #ifdef SA_RESTORER
