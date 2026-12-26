@@ -303,3 +303,28 @@ __attribute__((visibility ("hidden"))) void psx_confirm_sigaction(void) {
     }
     _psx_rt_sigprocmask(SIG_SETMASK, &orig, NULL);
 }
+
+/*
+ * psx_restore_sigaction restores the handler that was installed before
+ * psx_confirm_sigaction() replaced it. It is called before the tracker
+ * state is freed at exit so a late psx signal cannot reach the handler
+ * after its action table has been released.
+ */
+__attribute__((visibility ("hidden"))) void psx_restore_sigaction(void) {
+    sigset_t mask, orig;
+    struct sigaction current;
+    psx_actions_t *actions = psx_tracker.actions;
+
+    if (actions == NULL || psx_tracker.psx_sig <= 0) {
+	return;
+    }
+
+    _psx_sigemptyset(&mask);
+    _psx_sigaddset(&mask, psx_tracker.psx_sig);
+    _psx_rt_sigprocmask(SIG_BLOCK, &mask, &orig);
+    if (_psx_rt_sigaction(psx_tracker.psx_sig, NULL, &current) == 0 &&
+	current.sa_handler == (void *) &psx_posix_syscall_actor) {
+	_psx_rt_sigaction(psx_tracker.psx_sig, &actions->chained_action, NULL);
+    }
+    _psx_rt_sigprocmask(SIG_SETMASK, &orig, NULL);
+}
