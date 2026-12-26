@@ -200,8 +200,10 @@ defer:
     int i;
     for (i = 0; i < groups_n; i++) {
 	char *g = groups[i];
-	memset(g, 0, strlen(g));
-	_pam_drop(g);
+	if (g != NULL) {
+	    memset(g, 0, strlen(g));
+	    _pam_drop(g);
+	}
     }
     if (groups != NULL) {
 	memset(groups, 0, groups_n * sizeof(char *));

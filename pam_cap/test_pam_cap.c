@@ -9,8 +9,19 @@
 
 #include <unistd.h>
 #include <sys/types.h>
+#include <string.h>
 
+static int fail_strdup = 0;
+static char *test_strdup(const char *s) {
+    if (fail_strdup) {
+	fail_strdup = 0;
+	return NULL;
+    }
+    return strdup(s);
+}
+#define strdup test_strdup
 #include "./pam_cap.c"
+#undef strdup
 
 const char *test_groups[] = {
     "root", "one", "two", "three", "four", "five", "six", "seven"
@@ -252,6 +263,20 @@ int main(int argc, char *argv[]) {
 	free(iab_text);
 	exit(1);
     }
+
+    /*
+     * A failed strdup() while loading the user's groups leaves a NULL
+     * entry in the group list. The cleanup path must skip it.
+     */
+    fail_strdup = 1;
+    iab_text = read_capabilities_for_user("alpha", "./sudotest.conf");
+    if (iab_text == NULL || strcmp(iab_text, "^cap_setuid") != 0) {
+	printf("failed to handle group strdup failure: got=%s\n",
+	       iab_text ? iab_text : "(nothing)");
+	free(iab_text);
+	exit(1);
+    }
+    free(iab_text);
 
     /*
      * Start out with a cleared inheritable set.
