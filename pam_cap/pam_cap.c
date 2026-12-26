@@ -54,7 +54,8 @@ struct pam_cap_s {
 
 /*
  * load_groups obtains the list all of the groups associated with the
- * requested user: gid & supplemental groups.
+ * requested user: gid & supplemental groups. It returns 0 on success, 1
+ * if the user is unknown, and -1 if the groups could not be obtained.
  */
 static int load_groups(const char *user, char ***groups, int *groups_n) {
     struct passwd *pwd;
@@ -66,7 +67,7 @@ static int load_groups(const char *user, char ***groups, int *groups_n) {
 
     pwd = getpwnam(user);
     if (pwd == NULL) {
-	return -1;
+	return 1;
     }
 
     /* must include at least pwd->pw_gid, hence < 1 test. */
@@ -85,7 +86,17 @@ static int load_groups(const char *user, char ***groups, int *groups_n) {
 	    continue;
 	}
 	D(("noting [%s] is a member of [%s]", user, g->gr_name));
-	(*groups)[g_n++] = strdup(g->gr_name);
+	(*groups)[g_n] = strdup(g->gr_name);
+	if ((*groups)[g_n] == NULL) {
+	    D(("failed to copy group name"));
+	    while (g_n-- > 0) {
+		memset((*groups)[g_n], 0, strlen((*groups)[g_n]));
+		_pam_drop((*groups)[g_n]);
+	    }
+	    _pam_drop(*groups);
+	    return -1;
+	}
+	g_n++;
     }
 
     *groups_n = g_n;
@@ -138,10 +149,15 @@ static char *read_capabilities_for_user(const char *user, const char *source,
     char *cap_string = NULL;
     char buffer[CAP_FILE_BUFFER_SIZE], *line;
     char **groups;
-    int groups_n;
+    int groups_n, status;
     FILE *cap_file;
 
-    if (load_groups(user, &groups, &groups_n)) {
+    status = load_groups(user, &groups, &groups_n);
+    if (status < 0) {
+	D(("failed to load the groups of user [%s]", user));
+	return NULL;
+    }
+    if (status > 0) {
 	D(("unknown user [%s] so no groups", user));
 	if (!unknown_user_ok) {
 	    return NULL;
