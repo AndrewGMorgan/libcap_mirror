@@ -282,6 +282,8 @@ int cap_free(void *data_p)
     case CAP_IAB_MAGIC:
 	break;
     case CAP_LAUNCH_MAGIC:
+	free(data->u.launcher.groups);
+	data->u.launcher.groups = NULL;
 	if (data->u.launcher.iab != NULL) {
 	    _cap_mu_unlock(&data->u.launcher.iab->mutex);
 	    if (cap_free(data->u.launcher.iab) != 0) {
