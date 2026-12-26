@@ -6,6 +6,7 @@ package cap
 import (
 	"fmt"
 	"os"
+	"syscall"
 	"testing"
 )
 
@@ -41,6 +42,15 @@ func TestFiles(t *testing.T) {
 	}
 	if err := elev.SetFile(reg); err != nil {
 		t.Fatalf("unable to set file capability on %q: %v", reg, err)
+	}
+	// A FIFO must be rejected promptly, not block waiting for a
+	// writer to appear (regression test for the O_NONBLOCK open).
+	fifo := fmt.Sprint(td, "/fifo")
+	if err := syscall.Mkfifo(fifo, 0600); err != nil {
+		t.Fatalf("unable to create fifo %q: %v", fifo, err)
+	}
+	if err := elev.SetFile(fifo); err == nil {
+		t.Fatal("package supports applying file caps to a fifo!")
 	}
 	if fc, err := GetFile(reg); err != nil {
 		t.Errorf("unable to read file capability from %q: %v", reg, err)

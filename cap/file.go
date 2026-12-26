@@ -307,7 +307,13 @@ func (c *Set) SetFd(file *os.File) error {
 // Note, see the comment for SetFd() for some non-obvious behavior of
 // Linux for the Effective Flag on the modified file.
 func (c *Set) SetFile(path string) error {
-	filed, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	// O_NONBLOCK prevents a FIFO (or other special file) in an
+	// attacker-writable directory from blocking the caller
+	// indefinitely: opening a FIFO O_RDONLY waits for a writer,
+	// but setFiled would reject it as non-regular anyway. It has
+	// no effect on regular files. O_CLOEXEC keeps this transient
+	// descriptor out of any child process.
+	filed, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err == nil {
 		defer syscall.Close(filed)
 		return c.setFiled(uintptr(filed))
@@ -316,7 +322,7 @@ func (c *Set) SetFile(path string) error {
 	// Corner case: attempting to set a capability on a file not
 	// readable by the caller.
 
-	filed, err = syscall.Open(path, O_PATH|syscall.O_NOFOLLOW, 0)
+	filed, err = syscall.Open(path, O_PATH|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}

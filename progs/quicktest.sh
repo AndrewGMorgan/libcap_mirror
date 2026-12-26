@@ -162,6 +162,17 @@ if [ $? -eq 0 ]; then
     exit 1
 fi
 
+# A FIFO must be rejected promptly, not block waiting for a writer.
+rm -f ./fifofile
+mkfifo ./fifofile
+timeout 5 ./setcap cap_setuid,cap_setgid=ei ./fifofile
+fifo_status=$?
+if [ $fifo_status -eq 0 ] || [ $fifo_status -eq 124 ]; then
+    echo "FAILED by setting a capability on a fifo (status $fifo_status)"
+    exit 1
+fi
+rm -f ./fifofile
+
 # Note, the bounding set (edited with --drop) only limits p
 # capabilities, not i's.
 pass_capsh --secbits=47 --inh=cap_setuid,cap_setgid --drop=cap_setuid \

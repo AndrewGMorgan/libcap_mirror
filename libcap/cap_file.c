@@ -331,7 +331,15 @@ int cap_set_file(const char *filename, cap_t cap_d)
     int fd, ret;
 
     _cap_debug("setting filename capabilities");
-    fd = open(filename, O_RDONLY|O_NOFOLLOW);
+    /*
+     * O_NONBLOCK prevents a FIFO (or other special file) in an
+     * attacker-writable directory from blocking the caller
+     * indefinitely: opening a FIFO O_RDONLY waits for a writer,
+     * but cap_set_fd() would reject it as non-regular anyway.
+     * It has no effect on regular files. O_CLOEXEC keeps this
+     * transient descriptor out of any child process.
+     */
+    fd = open(filename, O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
     if (fd >= 0) {
 	ret = cap_set_fd(fd, cap_d);
 	close(fd);
@@ -345,7 +353,7 @@ int cap_set_file(const char *filename, cap_t cap_d)
      * trying to avoid a TOCTOU race condition.
      */
 
-    fd = open(filename, O_PATH|O_NOFOLLOW);
+    fd = open(filename, O_PATH|O_NOFOLLOW|O_CLOEXEC);
     if (fd < 0) {
 	_cap_debug("cannot find file at path [%s]", filename);
 	return -1;
