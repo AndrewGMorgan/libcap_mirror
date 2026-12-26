@@ -478,11 +478,12 @@ static void parse_args(int argc, const char **argv, struct pam_cap_s *pcs)
 int pam_sm_authenticate(pam_handle_t *pamh, int flags,
 			int argc, const char **argv)
 {
-    int retval;
+    int retval, autoauth;
     struct pam_cap_s pcs;
     char *conf_caps;
 
     parse_args(argc, argv, &pcs);
+    autoauth = pcs.autoauth;
 
     retval = pam_get_user(pamh, &pcs.user, NULL);
     if (retval == PAM_CONV_AGAIN) {
@@ -522,6 +523,10 @@ int pam_sm_authenticate(pam_handle_t *pamh, int flags,
     }
 
     D(("there are no capabilities assigned for this user"));
+    if (autoauth) {
+	D(("no capabilities, but config arg requests autoauth"));
+	return PAM_SUCCESS;
+    }
     return PAM_IGNORE;
 }
 
