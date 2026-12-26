@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -230,6 +231,17 @@ var lName = []byte("cap-launcher\000")
 // <uapi/linux/prctl.h>
 const prSetName = 15
 
+// chrootDir returns the working directory to use for a launch into a
+// chroot. The child calls chdir() after chroot(), but only if it is
+// given a directory. Without one, or with a relative one, the launched
+// program's working directory would be outside of the chroot.
+func chrootDir(dir string) string {
+	if strings.HasPrefix(dir, "/") {
+		return dir
+	}
+	return "/" + dir
+}
+
 //go:uintptrescapes
 func launch(result chan<- lResult, attr *Launcher, data interface{}, quit chan<- struct{}) {
 	if quit != nil {
@@ -334,6 +346,7 @@ func launch(result chan<- lResult, attr *Launcher, data interface{}, quit chan<-
 	}
 
 	if needChroot {
+		pa.Dir = chrootDir(pa.Dir)
 		c := GetProc()
 		if err = c.SetFlag(Effective, true, SYS_CHROOT); err != nil {
 			goto abort
