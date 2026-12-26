@@ -87,5 +87,6 @@ typedef struct {
 extern psx_tracker_t psx_tracker;
 extern int psx_actions_size(void);
 extern void psx_confirm_sigaction(void);
+extern void psx_restore_sigaction(void);
 
 #endif /* def LIBPSX_H */
