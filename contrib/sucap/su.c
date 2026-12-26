@@ -1152,11 +1152,11 @@ static int utmp_open_session(pid_t pid, int *retval,
         return -1;
     }
     *retval = pam_get_item(pamh, PAM_TTY, (const void **)&terminal);
-    if (retval != PAM_SUCCESS) {
+    if (*retval != PAM_SUCCESS) {
         return -1;
     }
     *retval = pam_get_item(pamh, PAM_RHOST, (const void **)&rhost);
-    if (retval != PAM_SUCCESS) {
+    if (*retval != PAM_SUCCESS) {
         rhost = NULL;
     }
 
