@@ -17,6 +17,7 @@ const char *test_groups[] = {
 };
 #define n_groups sizeof(test_groups)/sizeof(*test_groups)
 
+/* DO NOT DEFINE zeta (IT WILL CAUSE A TEST TO FAIL) */
 const char *test_users[] = {
     "root", "alpha", "beta", "gamma", "delta"
 };
@@ -145,35 +146,39 @@ struct vargs {
 static int test_arg_parsing(void) {
     static struct vargs vs[] = {
 	{
-	    { 1, 0, 0, 0, NULL, NULL, NULL },
+	    { 1, 0, 0, 0, 0, NULL, NULL, NULL },
 	    { "debug", NULL }
 	},
 	{
-	    { 0, 1, 0, 0, NULL, NULL, NULL },
+	    { 0, 1, 0, 0, 0, NULL, NULL, NULL },
 	    { "keepcaps", NULL }
 	},
 	{
-	    { 0, 0, 1, 0, NULL, NULL, NULL },
+	    { 0, 0, 1, 0, 0, NULL, NULL, NULL },
 	    { "autoauth", NULL }
 	},
 	{
-	    { 1, 0, 1, 0, NULL, NULL, NULL },
+	    { 1, 0, 1, 0, 0, NULL, NULL, NULL },
 	    { "autoauth", "debug", NULL }
 	},
 	{
-	    { 0, 0, 0, 0, NULL, "/over/there", NULL },
+	    { 0, 0, 0, 0, 0, NULL, "/over/there", NULL },
 	    { "config=/over/there", NULL }
 	},
 	{
-	    { 0, 0, 0, 0, NULL, NULL, "^cap_setfcap" },
+	    { 0, 0, 0, 0, 0, NULL, NULL, "^cap_setfcap" },
 	    { "default=^cap_setfcap", NULL }
 	},
 	{
-	    { 0, 0, 0, 1, NULL, NULL, NULL },
+	    { 0, 0, 0, 1, 0, NULL, NULL, NULL },
 	    { "defer", NULL }
 	},
 	{
-	    { 0, 0, 0, 0, NULL, NULL, NULL },
+	    { 0, 0, 0, 0, 1, NULL, NULL, NULL },
+	    { "nonuser", NULL }
+	},
+	{
+	    { 0, 0, 0, 0, 0, NULL, NULL, NULL },
 	    { NULL }
 	}
     };
@@ -256,7 +261,7 @@ static int test_config(const void *contents, size_t length,
     }
     config = NULL;
 
-    iab_text = read_capabilities_for_user("alpha", filename);
+    iab_text = read_capabilities_for_user("alpha", filename, 1, NULL);
     if (iab_text == NULL || strcmp(iab_text, want) != 0) {
 	printf("%s parsing error: got=%s, want=%s\n", label,
 	       iab_text == NULL ? "<null>" : iab_text, want);
@@ -345,21 +350,40 @@ int main(int argc, char *argv[]) {
 	printf("failed to parse arguments\n");
 	exit(1);
     }
-    if (read_capabilities_for_user("alpha", "/dev/null") != NULL) {
+    if (read_capabilities_for_user("alpha", "/dev/null", 1, NULL) != NULL) {
 	printf("/dev/null should return no capabilities\n");
 	exit(1);
     }
-    if (read_capabilities_for_user("unknown", "capability.conf") != NULL) {
+    if (read_capabilities_for_user("unknown", "capability.conf", 0, NULL) != NULL) {
 	printf("capability.conf should return no capabilities for unknown\n");
 	exit(1);
     }
-    char *iab_text = read_capabilities_for_user("alpha", "./incapable.conf");
+    char *iab_text = read_capabilities_for_user("alpha", "./incapable.conf", 1, NULL);
     if (iab_text != NULL) {
-	printf("./incapable.conf should grant no capabilities: got=%s\n",
+	printf("./incapable.conf is world writable and should grant no capabilities: got=%s\n",
 	       iab_text);
 	free(iab_text);
 	exit(1);
     }
+    iab_text = read_capabilities_for_user("zeta", "./sudotest.conf", 0, NULL);
+    if (iab_text != NULL) {
+	printf("./sudotest.conf should grant (zeta a non-user) no capabilities: got=%s\n",
+	       iab_text);
+	free(iab_text);
+	exit(1);
+    }
+    iab_text = read_capabilities_for_user("zeta", "./sudotest.conf", 1, NULL);
+    if (iab_text == NULL) {
+	printf("./sudotest.conf should grant (zeta a non-user) capabilities: got=NULL\n");
+	free(iab_text);
+	exit(1);
+    }
+    if (strcmp("^cap_setgid,!cap_setuid", iab_text) != 0) {
+	printf("for zeta, want=[^cap_setgid,!cap_setuid] got=[%s]\n", iab_text);
+	free(iab_text);
+	exit(1);
+    }
+    free(iab_text);
     if (test_config_lines()) {
 	exit(1);
     }

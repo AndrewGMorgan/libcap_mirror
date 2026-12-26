@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 1999,2007,2019-21 Andrew G. Morgan <morgan@kernel.org>
+ * Copyright (c) 1999,2007,2019-21,2026 Andrew G. Morgan <morgan@kernel.org>
  *
  * The purpose of this module is to enforce inheritable, bounding and
  * ambient capability sets for a specified user.
@@ -45,6 +45,7 @@ struct pam_cap_s {
     int keepcaps;
     int autoauth;
     int defer;
+    int unknown_user_ok;
     const char *user;
     const char *conf_filename;
     const char *fallback;
@@ -130,7 +131,9 @@ static int read_capability_line(FILE *cap_file, char *buffer, size_t size)
 
 /* obtain the desired IAB capabilities for the current user */
 
-static char *read_capabilities_for_user(const char *user, const char *source)
+static char *read_capabilities_for_user(const char *user, const char *source,
+					int unknown_user_ok,
+					const char *fallback)
 {
     char *cap_string = NULL;
     char buffer[CAP_FILE_BUFFER_SIZE], *line;
@@ -139,8 +142,10 @@ static char *read_capabilities_for_user(const char *user, const char *source)
     FILE *cap_file;
 
     if (load_groups(user, &groups, &groups_n)) {
-	D(("unknown user [%s]", user));
-	return NULL;
+	D(("unknown user [%s] so no groups", user));
+	if (!unknown_user_ok) {
+	    return NULL;
+	}
     }
 
     cap_file = fopen(source, "r");
@@ -260,7 +265,12 @@ defer:
 	_pam_drop(groups);
     }
 
-    return cap_string;
+    if (cap_string != NULL || fallback == NULL) {
+	return cap_string;
+    }
+
+    D(("user [%s] received fallback caps [%s]", user, fallback));
+    return strdup(fallback);
 }
 
 /*
@@ -329,17 +339,12 @@ static int set_capabilities(struct pam_cap_s *cs)
 
     conf_caps =	read_capabilities_for_user(cs->user,
 					   cs->conf_filename
-					   ? cs->conf_filename:USER_CAP_FILE );
+					   ? cs->conf_filename:USER_CAP_FILE,
+					   cs->unknown_user_ok,
+					   cs->fallback);
     if (conf_caps == NULL) {
 	D(("no capabilities found for user [%s]", cs->user));
-	if (cs->fallback == NULL) {
-	    goto cleanup_cap_s;
-	}
-	conf_caps = strdup(cs->fallback);
-	if (conf_caps == NULL) {
-	    goto cleanup_cap_s;
-	}
-	D(("user [%s] received fallback caps [%s]", cs->user, conf_caps));
+	goto cleanup_cap_s;
     }
 
     ssize_t conf_caps_length = strlen(conf_caps);
@@ -441,6 +446,8 @@ static void parse_args(int argc, const char **argv, struct pam_cap_s *pcs)
 	    pcs->fallback = 8 + *argv;
 	} else if (!strcmp(*argv, "defer")) {
 	    pcs->defer = 1;
+	} else if (!strcmp(*argv, "nonuser")) {
+	    pcs->unknown_user_ok = 1;
 	} else {
 	    _pam_log(LOG_ERR, "unknown option; %s", *argv);
 	}
@@ -468,12 +475,6 @@ int pam_sm_authenticate(pam_handle_t *pamh, int flags,
 	return PAM_INCOMPLETE;
     }
 
-    if (pcs.autoauth) {
-	D(("pam_sm_authenticate autoauth = success"));
-	memset(&pcs, 0, sizeof(pcs));
-	return PAM_SUCCESS;
-    }
-
     if (retval != PAM_SUCCESS) {
 	D(("pam_get_user failed: pam error=%d", retval));
 	memset(&pcs, 0, sizeof(pcs));
@@ -482,7 +483,9 @@ int pam_sm_authenticate(pam_handle_t *pamh, int flags,
 
     conf_caps =	read_capabilities_for_user(pcs.user,
 					   pcs.conf_filename
-					   ? pcs.conf_filename:USER_CAP_FILE );
+					   ? pcs.conf_filename:USER_CAP_FILE,
+					   pcs.unknown_user_ok,
+					   pcs.fallback);
     memset(&pcs, 0, sizeof(pcs));
 
     if (conf_caps) {
@@ -502,7 +505,7 @@ int pam_sm_authenticate(pam_handle_t *pamh, int flags,
 	return PAM_SUCCESS;
     }
 
-    D(("there are no capabilities restrictions on this user"));
+    D(("there are no capabilities assigned for this user"));
     return PAM_IGNORE;
 }
 
