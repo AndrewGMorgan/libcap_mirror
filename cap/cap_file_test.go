@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -75,6 +76,16 @@ func TestFiles(t *testing.T) {
 	lesser = nil
 	if err := lesser.SetFile(reg); err != nil {
 		t.Errorf("unable to remove file cap from %q: %v", reg, err)
+	}
+
+	// A FIFO must be rejected promptly, not block waiting for a
+	// writer to appear (regression test for the O_NONBLOCK open).
+	fifo := fmt.Sprint(td, "/fifo")
+	if err := syscall.Mkfifo(fifo, 0600); err != nil {
+		t.Fatalf("unable to create fifo %q: %v", fifo, err)
+	}
+	if err := elev.SetFile(fifo); err == nil {
+		t.Fatal("package supports applying file caps to a fifo!")
 	}
 }
 

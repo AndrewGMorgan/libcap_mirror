@@ -279,6 +279,17 @@ EOF
 fi
 /bin/rm -f ./privileged ./unprivileged
 
+# A FIFO must be rejected promptly, not block waiting for a writer.
+rm -f ./fifofile
+mkfifo ./fifofile
+timeout 5 ./setcap cap_setuid,cap_setgid=ei ./fifofile
+fifo_status=$?
+if [ $fifo_status -eq 0 ] || [ $fifo_status -eq 124 ]; then
+    echo "FAILED by setting a capability on a fifo (status $fifo_status)"
+    exit 1
+fi
+rm -f ./fifofile
+
 echo "testing namespaced file caps"
 
 # nsprivileged capsh will have an ns rootid value (this is
