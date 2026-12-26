@@ -78,7 +78,9 @@ fi
 # Verify should only treat a file as having no capabilities when that
 # is known to be the case, not when they can't be read.
 pass_capsh --uid=1 -- -c "./setcap -v -r ./tcapsh-static"
+fail_capsh --uid-1 -- -c "./setcap -v = ./tcapsh-static"
 fail_capsh --uid=1 -- -c "./setcap -v -r ./no-such-file"
+fail_capsh --uid-1 -- -c "./setcap -v -r ./privileged"
 /bin/rm -rf noaccess
 mkdir -m 0700 noaccess && ln privileged noaccess/privileged
 if [ $? -ne 0 ]; then

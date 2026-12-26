@@ -209,15 +209,7 @@ int main(int argc, char **argv)
 	 */
 	if (verify) {
 	    cap_t cap_on_file;
-	    int cmp;
-
-	    if (cap_d == NULL) {
-		cap_d = cap_init();
-		if (cap_d == NULL) {
-		    perror("unable to obtain empty capability");
-		    exit(1);
-		}
-	    }
+	    int cmp, has_file_cap = 0;
 
 	    errno = 0;
 	    cap_on_file = cap_get_file(*++arg);
@@ -228,26 +220,39 @@ int main(int argc, char **argv)
 			    *arg, strerror(errno));
 		    exit(1);
 		}
-		cap_on_file = cap_init();
-		if (cap_on_file == NULL) {
-		    perror("unable to use missing capability");
-		    exit(1);
-		}
+	    } else {
+		has_file_cap = 1;
 	    }
 
-	    cmp = cap_compare(cap_on_file, cap_d);
-	    f_rootid = cap_get_nsowner(cap_on_file);
-	    cap_free(cap_on_file);
-
+	    if (cap_d == NULL && cap_on_file == NULL) {
+		cmp = 0;
+		f_rootid = 0;
+	    } else if (cap_d != NULL && cap_on_file != NULL) {
+		cmp = cap_compare(cap_on_file, cap_d);
+		f_rootid = cap_get_nsowner(cap_on_file);
+	    } else {
+		cmp = ~0;
+		f_rootid = 0;
+	    }
+	    if (has_file_cap) {
+		cap_free(cap_on_file);
+	    }
 	    if (cmp != 0 || rootid != f_rootid) {
 		if (!quiet) {
 		    if (rootid != f_rootid) {
 			printf("nsowner[got=%d, want=%d],", f_rootid, rootid);
 		    }
-		    printf("%s differs in [%s%s%s]\n", *arg,
-			   CAP_DIFFERS(cmp, CAP_PERMITTED) ? "p" : "",
-			   CAP_DIFFERS(cmp, CAP_INHERITABLE) ? "i" : "",
-			   CAP_DIFFERS(cmp, CAP_EFFECTIVE) ? "e" : "");
+		    if (cap_d == NULL) {
+			printf("%s has a file capability, but -r expected\n",
+			       *arg);
+		    } else if (!has_file_cap) {
+			printf("%s has no file capabilities set\n", *arg);
+		    } else {
+			printf("%s differs in [%s%s%s]\n", *arg,
+			       CAP_DIFFERS(cmp, CAP_PERMITTED) ? "p" : "",
+			       CAP_DIFFERS(cmp, CAP_INHERITABLE) ? "i" : "",
+			       CAP_DIFFERS(cmp, CAP_EFFECTIVE) ? "e" : "");
+		    }
 		}
 		exit(1);
 	    }
