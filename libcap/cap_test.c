@@ -170,6 +170,57 @@ static int test_alloc(void)
 	goto drop_iab;
     }
 
+    {
+	gid_t *groups = malloc(2 * sizeof(gid_t));
+
+	if (groups == NULL) {
+	    perror("failed to allocate groups");
+	    fflush(stderr);
+	    retval = -1;
+	    goto drop_launcher;
+	}
+	groups[0] = 123;
+	groups[1] = 456;
+	if (cap_launcher_setgroups(launcher, 123, 2, groups) != 0) {
+	    perror("failed to set launcher groups");
+	    fflush(stderr);
+	    free(groups);
+	    retval = -1;
+	    goto drop_launcher;
+	}
+	free(groups);
+	if (launcher->ngroups != 2 || launcher->groups[0] != 123 ||
+	    launcher->groups[1] != 456 || launcher->groups == groups) {
+	    printf("launcher did not copy groups\n");
+	    fflush(stdout);
+	    retval = -1;
+	    goto drop_launcher;
+	}
+	errno = 0;
+	if (cap_launcher_setgroups(launcher, 0, -1, NULL) != -1 ||
+	    errno != EINVAL) {
+	    printf("launcher accepted negative ngroups\n");
+	    fflush(stdout);
+	    retval = -1;
+	    goto drop_launcher;
+	}
+	errno = 0;
+	if (cap_launcher_setgroups(launcher, 0, 1, NULL) != -1 ||
+	    errno != EINVAL) {
+	    printf("launcher accepted NULL groups\n");
+	    fflush(stdout);
+	    retval = -1;
+	    goto drop_launcher;
+	}
+	if (cap_launcher_setgroups(launcher, 0, 0, NULL) != 0 ||
+	    launcher->groups != NULL || launcher->ngroups != 0) {
+	    printf("launcher failed to clear groups\n");
+	    fflush(stdout);
+	    retval = -1;
+	    goto drop_launcher;
+	}
+    }
+
     cap_launcher_set_chroot(launcher, "/tmp");
     if (cap_launcher_set_iab(launcher, iab) != NULL) {
 	printf("unable to replace iab in launcher\n");

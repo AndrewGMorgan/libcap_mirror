@@ -297,7 +297,7 @@ struct cap_launch_s {
     int change_gids;
     gid_t gid;
     int ngroups;
-    const gid_t *groups;
+    gid_t *groups;
 
     /*
      * mode holds the preferred capability mode. Any non-uncertain

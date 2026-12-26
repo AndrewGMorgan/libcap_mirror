@@ -860,14 +860,29 @@ int cap_launcher_setuid(cap_launch_t attr, uid_t uid)
 int cap_launcher_setgroups(cap_launch_t attr, gid_t gid,
 			   int ngroups, const gid_t *groups)
 {
+    gid_t *copy = NULL;
+
     if (!good_cap_launch_t(attr)) {
 	errno = EINVAL;
 	return -1;
     }
+    if (ngroups < 0 || (ngroups > 0 && groups == NULL)) {
+	errno = EINVAL;
+	return -1;
+    }
+    if (ngroups > 0) {
+	copy = calloc((size_t) ngroups, sizeof(gid_t));
+	if (copy == NULL) {
+	    errno = ENOMEM;
+	    return -1;
+	}
+	memcpy(copy, groups, (size_t) ngroups * sizeof(gid_t));
+    }
     _cap_mu_lock(&attr->mutex);
+    free(attr->groups);
     attr->gid = gid;
     attr->ngroups = ngroups;
-    attr->groups = groups;
+    attr->groups = copy;
     attr->change_gids = 1;
     _cap_mu_unlock(&attr->mutex);
     return 0;
