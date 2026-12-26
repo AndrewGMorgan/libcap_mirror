@@ -178,11 +178,12 @@ static void psx_posix_syscall_actor(int signum, siginfo_t *info, void *ignore) {
     if (signum != psx_tracker.psx_sig || !psx_tracker.cmd.active ||
 	info == NULL || info->si_code != SI_TKILL ||
 	info->si_pid != psx_tracker.pid) {
-	psx_actions_t *actions;
-	void (*chained_actor)(int, siginfo_t *,void *);
+	psx_actions_t *actions = psx_tracker.actions;
+	void (*chained_actor)(int, siginfo_t *,void *) = NULL;
+	if (actions != NULL) {
+	    chained_actor = (void *) actions->chained_action.sa_handler;
+	}
 	psx_unlock();
-	actions = psx_tracker.actions;
-	chained_actor = (void *) actions->chained_action.sa_handler;
 	if (chained_actor != 0) {
 	    chained_actor(signum, info, ignore);
 	}
