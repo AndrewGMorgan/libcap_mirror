@@ -23,6 +23,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -98,12 +99,26 @@ __attribute__((visibility ("hidden"))) void psx_map_unlock(void)
     _psx_mu_unlock(&psx_tracker.map_mu);
 }
 
-/* called psx_map_lock()ed */
+/*
+ * psx_set_map is called psx_map_lock()ed. When __psx_syscall() grows
+ * the map, other threads are stopped in the signal handler, and any of
+ * them may have been interrupted inside malloc() or stdio while holding
+ * a lock. So, neither can be used here: the map is mmap()ed.
+ */
 static void psx_set_map(int size)
 {
+    void *map = mmap(NULL, size * sizeof(psx_thread_ref_t),
+		     PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+		     -1, 0);
+    if (map == MAP_FAILED) {
+	static const char msg[] = "psx: no memory for thread map - aborting\n";
+	/* Terminate the program since the PSX mechanism can't work. */
+	syscall(SYS_write, STDERR_FILENO, msg, sizeof(msg) - 1);
+	kill(getpid(), SIGKILL);
+    }
     psx_tracker.map_entries = size;
     psx_tracker.map_mask = size - 1;
-    psx_tracker.map = calloc(psx_tracker.map_entries, sizeof(psx_thread_ref_t));
+    psx_tracker.map = map;
 }
 
 /*
@@ -198,7 +213,8 @@ __attribute__((visibility ("hidden"))) void psx_cond_wait(void)
 
 /*
  * _psx_cleanup its called when the program exits. It is used to free
- * any memory used by the thread tracker.
+ * any memory used by the thread tracker. The exception is the mmap()ed
+ * thread map: a child fork()ed by a later exit handler may yet use it.
  */
 static void _psx_cleanup(void) {
     /*
@@ -211,7 +227,6 @@ static void _psx_cleanup(void) {
 	case _PSX_IDLE:
 	    psx_tracker.state = _PSX_EXITING;
 	    free(psx_tracker.actions);
-	    free(psx_tracker.map);
 	    free(psx_tracker.pid_path);
 	    /* FALL THROUGH */
 	case _PSX_EXITING: /* If called twice, just treat it as no-op. */
@@ -449,7 +464,8 @@ long int __psx_syscall(long int syscall_nr, ...) {
 			    z->sweep = y->sweep;
 			}
 			psx_map_unlock();
-			free(old);
+			/* raw: musl's munmap() can wait for other threads */
+			syscall(SYS_munmap, old, old_entries*sizeof(*old));
 			x = &psx_tracker.map[mix & mask];
 		    }
 		    /*

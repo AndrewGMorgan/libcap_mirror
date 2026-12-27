@@ -1,6 +1,7 @@
 noop
 psx_test
 psx_concurrent_test
+psx_map_test
 chroot_setter_test
 libcap_psx_test
 libcap_launch_test
