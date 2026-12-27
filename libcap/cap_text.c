@@ -707,6 +707,8 @@ char *cap_proc_root(const char *root)
     char *old = _cap_proc_dir;
     if (root != NULL) {
 	_cap_proc_dir = _libcap_strdup(root);
+    } else if (old != NULL) {
+	return _libcap_strdup(old);
     }
     return old;
 }
