@@ -169,6 +169,17 @@ __attribute__((visibility ("hidden"))) void psx_restorer(void);
 #endif /* def SA_RESTORER */
 
 /*
+ * CAUTION: nothing can use psx_lock() in the
+ * psx_posix_syscall_actor() function. That lock's use would lead to a
+ * deadlock, where a thread attempting a lock is interrupted by the
+ * PSX signal (which may even originate from a non-PSX source), and
+ * the handler would be caught waiting for that interrupted thread to
+ * unlock in order to make progress...
+ */
+#undef psx_lock
+#define psx_lock() _psx_lock_not_allowed_here()
+
+/*
  * psx_posix_syscall_actor performs the system call on the targeted
  * thread and signals it is no longer pending.
  */
@@ -178,16 +189,15 @@ __attribute__((target("arm")))
 #endif
 static void psx_posix_syscall_actor(int signum, siginfo_t *info, void *ignore) {
     /* bail early to the next in the chain if not something we recognize */
-    psx_lock();
-    if (signum != psx_tracker.psx_sig || !psx_tracker.cmd.active ||
+    if (signum != _psx_value(&psx_tracker.psx_sig) ||
+	!_psx_value(&psx_tracker.cmd.active) ||
 	info == NULL || info->si_code != SI_TKILL ||
-	info->si_pid != psx_tracker.pid) {
+	info->si_pid != _psx_value(&psx_tracker.pid)) {
 	psx_actions_t *actions;
 	void (*chained_actor)(int, siginfo_t *,void *);
-	psx_unlock();
 	actions = psx_tracker.actions;
 	chained_actor = (void *) actions->chained_action.sa_handler;
-	if (chained_actor != 0) {
+	if (chained_actor != 0 && chained_actor != (void *) SIG_IGN) {
 	    chained_actor(signum, info, ignore);
 	}
 #ifdef SA_RESTORER
@@ -217,7 +227,6 @@ static void psx_posix_syscall_actor(int signum, siginfo_t *info, void *ignore) {
 #endif /* def SA_RESTORER */
 	return;
     }
-    psx_unlock();
 
     long int retval;
     if (!psx_tracker.cmd.six) {
@@ -240,11 +249,13 @@ static void psx_posix_syscall_actor(int signum, siginfo_t *info, void *ignore) {
      * syscall.
      */
     long tid = _psx_gettid();
-    psx_lock();
+    psx_map_lock();
     psx_thread_ref_t *ref =
 	&psx_tracker.map[psx_mix(tid) & psx_tracker.map_mask];
     ref->retval = retval;
     ref->pending = 0;
+    psx_map_unlock();
+
     /*
      * Block this thread until all threads have been interrupted.
      * This prevents threads clone()ing after running the syscall and
@@ -254,11 +265,10 @@ static void psx_posix_syscall_actor(int signum, siginfo_t *info, void *ignore) {
      * has already happened. However, figuring that out for an
      * unblocked thread is hard, so we prevent it from happening.
      */
-    while (psx_tracker.cmd.active) {
-	psx_cond_wait();
+    while (_psx_value(&psx_tracker.cmd.active)) {
+	_psx_sched_yield();
     }
-    psx_tracker.incomplete--;
-    psx_unlock();
+    _psx_add(&psx_tracker.incomplete, -1);
 }
 
 /*

@@ -31,8 +31,19 @@ typedef long psx_mutex_t;
 #define _psx_mu_unlock(x)			\
     __atomic_store_n(x, 0, __ATOMIC_SEQ_CST)
 
+#define _psx_initialize(y, z)                   \
+    __atomic_store_n(y, z, __ATOMIC_SEQ_CST)
+
+#define _psx_add(y, z)				\
+    __atomic_fetch_add(y, z, __ATOMIC_SEQ_CST)
+
+#define _psx_value(y)                           \
+    __atomic_load_n(y, __ATOMIC_SEQ_CST)
+
 extern void psx_lock(void);
 extern void psx_unlock(void);
+extern void psx_map_lock(void);
+extern void psx_map_unlock(void);
 extern void psx_cond_wait(void);
 extern long psx_mix(long value);
 
@@ -52,6 +63,13 @@ typedef struct psx_thread_ref_s {
     long tid;
     long retval;
 } psx_thread_ref_t;
+
+/*
+ * Current strategy uses this signal, because it is hard to block in
+ * regular C code, and non C-code that is runtime compatible with C
+ * has to support it being so.
+ */
+#define PSX_SIG 33
 
 /*
  * This global structure holds the global coordination state for
@@ -79,6 +97,12 @@ typedef struct {
     /* This is kept opaque here, but its details are known to psx_calls.c */
     void *actions;
 
+    /*
+     * These entries have their own lock - which shouldn't be used by
+     * any single thread in both normal code and signal handler
+     * code.
+     */
+    psx_mutex_t map_mu;
     int map_entries;
     long map_mask;
     psx_thread_ref_t *map;

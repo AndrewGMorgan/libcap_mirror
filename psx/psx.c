@@ -80,6 +80,25 @@ __attribute__((visibility ("hidden"))) long psx_mix(long value) {
     return value ^ (value >> 7) ^ (value >> 13) ^ (value >> 23);
 }
 
+/*
+ * TID tracking map locking (cannot be used by a single thread in both
+ * normal code and signal handler code - causing a deadlock).
+ */
+__attribute__((visibility ("hidden"))) void psx_map_lock(void)
+{
+    long pid = getpid();
+    _psx_mu_lock(pid, &psx_tracker.map_mu);
+}
+
+/*
+ * TID tracking map unlocking
+ */
+__attribute__((visibility ("hidden"))) void psx_map_unlock(void)
+{
+    _psx_mu_unlock(&psx_tracker.map_mu);
+}
+
+/* called psx_map_lock()ed */
 static void psx_set_map(int size)
 {
     psx_tracker.map_entries = size;
@@ -124,16 +143,23 @@ static void psx_syscall_start(void)
      */
     psx_tracker.pid_path =
 	calloc(1, 3*sizeof(psx_tracker.pid) + sizeof(taskdir_fmt));
-    psx_tracker.psx_sig = 33;
+    psx_tracker.psx_sig = PSX_SIG;
     psx_tracker.actions = calloc(2, psx_actions_size());
+
+    psx_map_lock();
     psx_set_map(256);
+    psx_map_unlock();
+
     atexit(_psx_cleanup);
 }
 
 /*
- * This is the only way this library globally locks. Note, this is not
- * to be confused with psx_sig (interrupt) blocking - which is
+ * This is one of two ways this library globally locks. Note, this is
+ * not to be confused with psx_sig (interrupt) blocking - which is
  * performed when the signal handler is being confirmed.
+ *
+ * The other way only concerns the TID map tracking of each thread of
+ * the program.
  */
 __attribute__((visibility ("hidden"))) void psx_lock(void)
 {
@@ -146,12 +172,12 @@ __attribute__((visibility ("hidden"))) void psx_lock(void)
 	psx_tracker.pid = pid;
 	sprintf(psx_tracker.pid_path, taskdir_fmt, pid);
 	psx_tracker.state = _PSX_IDLE;
-	psx_tracker.cmd.active = 0;
+	_psx_initialize(&psx_tracker.cmd.active, 0);
     }
 }
 
 /*
- * This is the only way this library unlocks.
+ * Library unlocking for non-map related locking.
  */
 __attribute__((visibility ("hidden"))) void psx_unlock(void)
 {
@@ -311,11 +337,16 @@ long int __psx_syscall(long int syscall_nr, ...) {
 	return -1;
     }
 
+    /*
+     * Racing threads may be in the following function, each waiting
+     * for their turn to execute a system call.
+     */
     psx_new_state(_PSX_IDLE, _PSX_SETUP);
     psx_confirm_sigaction();
 
     long int ret = __psx_immediate_syscall(syscall_nr, count, arg);
     if (ret == -1) {
+	/* Failure, so don't attempt parallel execution. */
 	psx_new_state(_PSX_SETUP, _PSX_IDLE);
 	goto defer;
     }
@@ -324,11 +355,20 @@ long int __psx_syscall(long int syscall_nr, ...) {
     psx_new_state(_PSX_SETUP, _PSX_SYSCALL);
 
     /*
+     * To avoid deadlocks it is not safe to use psx_lock() until
+     * comment below. To catch future regressions early, use a macro
+     * trick.
+     */
+#define psx_lock() it_is_not_safe_to_use_psx_lock_here()
+
+    /*
      * cleaning up before we start helps a fork()ed child not inherit
      * confusion from its parent.
      */
+    psx_map_lock();
     memset(psx_tracker.map, 0,
 	   psx_tracker.map_entries*sizeof(psx_thread_ref_t));
+    psx_map_unlock();
 
     long self = _psx_gettid(), sweep = 1;
     int some, incomplete, mismatch = 0, verified = 0;
@@ -339,11 +379,12 @@ long int __psx_syscall(long int syscall_nr, ...) {
 
 	int fd = open(psx_tracker.pid_path, O_RDONLY | O_DIRECTORY);
 	if (fd == -1) {
-	    psx_lock();
+	    /* Terminate the program since the PSX mechanism can't work. */
 	    fprintf(stderr, "(%d) failed to read %s - aborting\n", getpid(), psx_tracker.pid_path);
 	    kill(psx_tracker.pid, SIGKILL);
 	}
 
+	/* Hunt for threads associated with this process. */
 	for (;;) {
 	    char buf[BUF_SIZE];
 	    ssize_t nread = syscall(SYS_getdents64, fd, buf, BUF_SIZE);
@@ -367,6 +408,11 @@ long int __psx_syscall(long int syscall_nr, ...) {
 		if (tid == 0 || tid == self) {
 		    continue;
 		}
+		/*
+		 * This present function is the only code that can
+		 * resize the array, so this doesn't need a lock
+		 * to compute here, but it will when *x is modified.
+		 */
 		long mix = psx_mix(tid);
 		psx_thread_ref_t *x =
 		    &psx_tracker.map[mix & psx_tracker.map_mask];
@@ -382,9 +428,9 @@ long int __psx_syscall(long int syscall_nr, ...) {
 				break;
 			    }
 			}
+			psx_map_lock();
 			psx_thread_ref_t *old = psx_tracker.map;
 			long old_entries = psx_tracker.map_entries;
-			psx_lock();
 			psx_set_map(entries);
 			long ok_sweep = sweep - 1;
 			for (i = 0; i < old_entries; i++) {
@@ -400,32 +446,34 @@ long int __psx_syscall(long int syscall_nr, ...) {
 			    z->retval = y->retval;
 			    z->sweep = y->sweep;
 			}
-			psx_unlock();
+			psx_map_unlock();
 			free(old);
 			x = &psx_tracker.map[mix & mask];
 		    }
 		    /*
-		     * A new entry - this is where we will also
-		     * (first) enable the PSX parts of our installed
-		     * handler. This is, potentially racing with other
-		     * users of the same signal, so we do this under
-		     * lock.
+		     * Mark this entry as tracking this thread.
 		     */
-		    psx_lock();
-		    x->pending = 1;
+		    psx_map_lock();
 		    x->tid = tid;
-		    psx_tracker.cmd.active = 1;
-		    psx_unlock();
+		    x->pending = 1;
+		    psx_map_unlock();
+
+		    /*
+		     * Done repeatedly but not until at least one
+		     * thread has been marked pending.
+		     */
+		    _psx_initialize(&psx_tracker.cmd.active, 1);
+
 		    /*
 		     * There is a small chance that this signal may be
-		     * racing with another user of this signal.
-		     * Locking above should ensure both forks of the
-		     * handler get invoked - perhaps out of order
-		     * though...
+		     * racing with another user of this
+		     * signal. However, being called twice should be
+		     * handled correctly.
 		     */
 		    syscall(SYS_tkill, tid, psx_tracker.psx_sig);
 		}
-		psx_lock();
+
+		psx_map_lock();
 		x->sweep = sweep;
 		incomplete++;
 		if (x->pending) {
@@ -433,7 +481,7 @@ long int __psx_syscall(long int syscall_nr, ...) {
 		} else if (x->retval != ret) {
 		    mismatch = 1;
 		}
-		psx_unlock();
+		psx_map_unlock();
 	    }
 	}
 	close(fd);
@@ -443,15 +491,30 @@ long int __psx_syscall(long int syscall_nr, ...) {
 	} else {
 	    verified++;
 	}
+	/*
+	 * Continue looping until we've stopped finding newly pending
+	 * threads.
+	 */
     } while (verified < 2);
 
-    psx_lock();
-    psx_tracker.incomplete = incomplete;
-    psx_tracker.cmd.active = 0;
-    while (psx_tracker.incomplete != 0) {
-	psx_cond_wait();
+    /*
+     * No threads remain pending, so we can indicate how many we
+     * expect to complete signal handling, and that they are no longer
+     * in the active phase, so they can each exit the signal handler.
+     */
+    _psx_initialize(&psx_tracker.incomplete, incomplete);
+    _psx_initialize(&psx_tracker.cmd.active, 0);
+    /* count them all exiting */
+    while (_psx_value(&psx_tracker.incomplete) != 0) {
+	_psx_sched_yield();
     }
-    psx_unlock();
+
+    /*
+     * OK to use psx_lock() again now, since no threads are blocked in
+     * their signal handler and can resume any of their own
+     * psx_unlock() activity.
+     */
+#undef psx_lock
 
     if (mismatch) {
 	psx_lock();
