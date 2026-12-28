@@ -30,6 +30,9 @@ func (c *Set) SetFlag(vec Flag, enable bool, val ...Value) error {
 		// cInit has been called.
 		return err
 	}
+	if vec > Inheritable {
+		return ErrBadValue
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	// Make a backup.
