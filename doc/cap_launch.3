@@ -146,7 +146,9 @@ with the specified user identifier (\fIuid_t\fP).
 .sp
 .BR cap_launcher_setgroups ()
 This function causes the launched program executable to be invoked
-with the specified primary and supplementary group IDs.
+with the specified primary and supplementary group IDs. The
+\fIgroups\fP array is copied by this function and need not remain
+valid after the call.
 .sp
 .PP
 Note, if any of the launcher enhancements made by the above functions
