@@ -3,6 +3,8 @@ package cap
 import (
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 )
@@ -14,6 +16,30 @@ func TestGetPIDOverflow(t *testing.T) {
 	oversized := uint64(math.MaxUint32) + 1
 	if _, err := GetPID(int(oversized)); err != syscall.EINVAL {
 		t.Errorf("GetPID(max uint32 + 1)=%v, want %v", err, syscall.EINVAL)
+	}
+}
+
+func TestIABGetPIDValidation(t *testing.T) {
+	if _, err := IABGetPID(-1); err != syscall.EINVAL {
+		t.Errorf("IABGetPID(-1) = %v, want %v", err, syscall.EINVAL)
+	}
+	if uint64(^uint(0)) > math.MaxUint32 {
+		if _, err := IABGetPID(int(uint64(math.MaxUint32) + 1)); err != syscall.EINVAL {
+			t.Errorf("IABGetPID(max uint32 + 1) = %v, want %v", err, syscall.EINVAL)
+		}
+	}
+	td := t.TempDir()
+	pidDir := filepath.Join(td, "123")
+	if err := os.MkdirAll(pidDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pidDir, "status"), []byte("Name:\tdummy\nCapInh:\t0000000000000000\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	oldProc := ProcRoot(td)
+	defer ProcRoot(oldProc)
+	if got, err := IABGetPID(123); err != ErrBadValue {
+		t.Errorf("IABGetPID(incomplete status) = (%v, %v), want (nil, %v)", got, err, ErrBadValue)
 	}
 }
 
