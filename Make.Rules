@@ -111,6 +111,7 @@ LIBPSXLIB := -L$(topdir)/libcap -Wl,--no-as-needed -Wl,--whole-archive -lpsx -Wl
 
 INCS=$(topdir)/libcap/include/sys/capability.h
 INDENT := $(shell if [ -n "$$(which indent 2>/dev/null)" ]; then echo "| indent -kr" ; fi)
+STRACE := $(shell if [ -n "$$(which strace 2>/dev/null)" ]; then echo "strace" ; fi)
 
 # SHARED tracks whether or not the SHARED libraries (libcap.so,
 # libpsx.so and pam_cap.so) are built. (Some environments don't

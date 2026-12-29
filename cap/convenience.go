@@ -83,6 +83,9 @@ const (
 // declared ModeUncertain.
 func GetMode() Mode {
 	b := GetSecbits()
+	if ^b == 0 {
+		return ModeUncertain
+	}
 	if b == 0 {
 		return ModeHybrid
 	}

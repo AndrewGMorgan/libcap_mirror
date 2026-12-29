@@ -193,7 +193,7 @@ static void arg_print(void)
     display_current_iab();
 
     set = cap_get_secbits();
-    if (set >= 0) {
+    if (~set != 0) {
 	const char *b = binary(set);  /* verilog convention for binary string */
 	printf("Securebits: 0%lo/0x%lx/%u'b%s (no-new-privs=%d)\n", set, set,
 	       (unsigned) strlen(b), b,

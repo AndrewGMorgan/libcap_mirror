@@ -53,6 +53,7 @@ endif
 	$(MAKE) -C ../progs tcapsh-static
 
 test:
+	$(MAKE) run_modes_test
 	$(MAKE) run_chroot_setter_test
 ifeq ($(PTHREADS),yes)
 	$(MAKE) run_psx_test run_libcap_psx_test run_psx_concurrent_test
@@ -70,6 +71,16 @@ endif
 	$(MAKE) run_sudo_psx_concurrent_test
 
 # unprivileged
+run_modes_test: modes_test
+	./modes_test | grep HYBRID
+ifneq ($(STRACE),)
+	count=$$($(STRACE) -e prctl ./modes_test 2>&1 | grep '^prctl'|wc -l) && when=$$((count - 1)) && $(STRACE) -e inject=prctl:error=EPERM:when=$$when ./modes_test 2>/dev/null && exit 1 ; echo which means it passed
+	when=$$($(STRACE) -e prctl ./modes_test 2>&1 | grep '^prctl'|wc -l) && $(STRACE) -e inject=prctl:error=EPERM:when=$$when ./modes_test 2>/dev/null | grep UNCERTAIN
+endif
+
+modes_test: modes_test.c $(DEPS)
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) $< -o $@ $(LINKEXTRA) $(LIBCAPLIB)
+
 run_chroot_setter_test: chroot_setter_test
 	./chroot_setter_test
 
@@ -168,6 +179,6 @@ endif
 
 clean:
 	rm -f psx_test psx_concurrent_test libcap_psx_test libcap_launch_test
-	rm -f uns_test chroot_setter_test *~
+	rm -f uns_test chroot_setter_test modes_test *~
 	rm -f libcap_launch_test libcap_psx_launch_test core noop
 	rm -f exploit noexploit exploit.o weaver.so b219174

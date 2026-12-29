@@ -467,7 +467,10 @@ int cap_set_mode(cap_mode_t flavor)
 cap_mode_t cap_get_mode(void)
 {
     unsigned secbits = cap_get_secbits();
-
+    if (~secbits == 0) {
+	/* system call failed? So no idea what mode we are in... */
+	return CAP_MODE_UNCERTAIN;
+    }
     if (secbits == 0) {
 	return CAP_MODE_HYBRID;
     }
