@@ -295,13 +295,29 @@ func (sc *syscaller) cInit() {
 		words = 2
 	}
 	// Use the bounding set to evaluate which capabilities exist.
+	// Only EINVAL means a capability is out of range. Any other
+	// probe error (for example EPERM from seccomp) must not
+	// truncate the discovered range, as that would silently
+	// skip bounding drops for the higher capabilities.
+	probeFailed := false
 	maxValues = uint(sort.Search(32*words, func(n int) bool {
 		_, err := GetBound(Value(n))
+		if err != nil && err != syscall.EINVAL {
+			probeFailed = true
+		}
 		return err != nil
 	}))
-	if maxValues == 0 {
-		// Fall back to using the largest value defined at build time.
+	if maxValues == 0 || maxValues == uint(32*words) || probeFailed {
+		// Fall back to using the largest value defined at build
+		// time. A probe that "succeeds" for every capability
+		// (for example a seccomp filter returning errno 0) is
+		// as untrustworthy as one that fails. Clamp to the
+		// vector width so ancient kv1 kernels cannot index
+		// past the set storage.
 		maxValues = NamedCount
+		if maxValues > uint(32*words) {
+			maxValues = uint(32 * words)
+		}
 	}
 }
 

@@ -182,7 +182,27 @@ and other return values are reported as -1 with
 set to EIO. Install handlers before creating threads. The
 launcher's own mode, IAB, uid, gid and chroot steps do not
 use custom handlers; a launcher callback calling libcap state
-functions does.
+functions does. Read probes such as
+.BR cap_get_bound (),
+.BR cap_get_ambient ()
+and
+.BR cap_get_secbits ()
+are not mediated by custom handlers.
+.PP
+.BR cap_set_mode ()
+reports the first failure of any required step; for
+CAP_MODE_NOPRIV that includes bounding set drops and setting
+no_new_privs. A failed CAP_MODE_NOPRIV is not retryable:
+securebits are locked and the permitted set is cleared. Any
+error means privilege may be retained; do not exec less
+trusted code.
+.BR cap_get_mode ()
+returns CAP_MODE_UNCERTAIN when the ambient, bounding or
+no_new_privs state cannot be determined, and only reports
+CAP_MODE_NOPRIV when no_new_privs is set.
+.BR cap_reset_ambient ()
+fails when the ambient state is unknown and cannot be proven
+empty.
 .SH "REPORTING BUGS"
 The
 .B libcap

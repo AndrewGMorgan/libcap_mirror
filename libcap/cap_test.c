@@ -381,10 +381,20 @@ static int test_cap_from_name(void)
 
 static int custom_syscall3_calls;
 static int custom_syscall6_calls;
+static int bound_drop_attempted;
+static int fail_bound_drop;
+static int fail_no_new_privs;
 
 static long int test_syscall3(long int nr, long int a, long int b, long int c)
 {
     custom_syscall3_calls++;
+    if (nr == SYS_prctl && a == PR_CAPBSET_DROP) {
+	bound_drop_attempted = 1;
+	if (fail_bound_drop) {
+	    errno = EPERM;
+	    return -1;
+	}
+    }
     return syscall(nr, a, b, c);
 }
 
@@ -392,6 +402,10 @@ static long int test_syscall6(long int nr, long int a, long int b, long int c,
 			      long int d, long int e, long int f)
 {
     custom_syscall6_calls++;
+    if (fail_no_new_privs && nr == SYS_prctl && a == PR_SET_NO_NEW_PRIVS) {
+	errno = EPERM;
+	return -1;
+    }
     return syscall(nr, a, b, c, d, e, f);
 }
 
@@ -412,21 +426,30 @@ static int wait_child(pid_t child, const char *what)
 }
 
 /*
- * Regression test for cap_set_syscall(). Note: if this test is
- * ever linked with libpsx, the child passes even on unpatched
- * code, because libpsx already enables the override flag; the
- * in-tree build links cap_test without libpsx, which is the
- * configuration where the bug lived.
+ * Regression test for cap_set_syscall() and CAP_MODE_NOPRIV error
+ * propagation. Note: if this test is ever linked with libpsx, the
+ * first child passes even on unpatched code, because libpsx already
+ * enables the override flag; the in-tree build links cap_test
+ * without libpsx, which is the configuration where the bug lived.
+ * Read probes (cap_get_ambient, cap_get_bound) bypass the custom
+ * syscaller, so ambient probe failures need seccomp injection and
+ * are not covered here.
  */
 static int test_set_syscall(void)
 {
     pid_t child;
+    cap_t current;
+    cap_flag_value_t setpcap;
+    int have_bound = 0;
+    cap_value_t c;
 
     child = fork();
     if (child == 0) {
 	cap_t caps;
 	custom_syscall3_calls = 0;
 	custom_syscall6_calls = 0;
+	fail_bound_drop = 0;
+	fail_no_new_privs = 0;
 	cap_set_syscall(test_syscall3, test_syscall6);
 	caps = cap_get_proc();
 	if (caps == NULL || cap_set_proc(caps) != 0 ||
@@ -437,6 +460,65 @@ static int test_set_syscall(void)
     }
     if (child < 0 || wait_child(child, "cap_set_syscall handlers") != 0) {
 	printf("cap_set_syscall() handlers were not used\n");
+	return -1;
+    }
+
+    current = cap_get_proc();
+    if (current == NULL ||
+	cap_get_flag(current, CAP_SETPCAP, CAP_PERMITTED, &setpcap) != 0) {
+	cap_free(current);
+	return -1;
+    }
+    cap_free(current);
+    for (c = 0; ; c++) {
+	int bound = cap_get_bound(c);
+	if (bound < 0) {
+	    if (errno != EINVAL) {
+		printf("cap_get_bound probe failed: %s, skipping "
+		       "NOPRIV checks\n", strerror(errno));
+	    }
+	    break;
+	}
+	if (bound) {
+	    have_bound = 1;
+	    break;
+	}
+    }
+    if (!setpcap || !have_bound) {
+	printf("no permitted CAP_SETPCAP or bounding bit, skipping "
+	       "NOPRIV checks\n");
+	return 0;
+    }
+
+    child = fork();
+    if (child == 0) {
+	int ret;
+	bound_drop_attempted = 0;
+	fail_bound_drop = 1;
+	fail_no_new_privs = 0;
+	cap_set_syscall(test_syscall3, test_syscall6);
+	errno = 0;
+	ret = cap_set_mode(CAP_MODE_NOPRIV);
+	_exit(ret == -1 && errno == EPERM && bound_drop_attempted ? 0 : 4);
+    }
+    if (child < 0 || wait_child(child, "NOPRIV bound drop") != 0) {
+	printf("CAP_MODE_NOPRIV ignored a bounding drop failure\n");
+	return -1;
+    }
+
+    child = fork();
+    if (child == 0) {
+	int ret;
+	bound_drop_attempted = 0;
+	fail_bound_drop = 0;
+	fail_no_new_privs = 1;
+	cap_set_syscall(test_syscall3, test_syscall6);
+	errno = 0;
+	ret = cap_set_mode(CAP_MODE_NOPRIV);
+	_exit(ret == -1 && errno == EPERM && bound_drop_attempted ? 0 : 5);
+    }
+    if (child < 0 || wait_child(child, "NOPRIV no_new_privs") != 0) {
+	printf("CAP_MODE_NOPRIV ignored a no_new_privs failure\n");
 	return -1;
     }
     return 0;

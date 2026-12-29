@@ -76,3 +76,15 @@ func TestResetAmbientProbeError(t *testing.T) {
 		t.Fatalf("resetAmbient unsupported kernel: %v", err)
 	}
 }
+
+
+func TestSetModeBadMode(t *testing.T) {
+	orig := multisc
+	sc, _, writeCalls := fakeSyscaller(orig, 0, 0)
+	if err := sc.setMode(Mode(99)); err != ErrBadMode {
+		t.Fatalf("setMode(99) = %v, want ErrBadMode", err)
+	}
+	if *writeCalls != 0 {
+		t.Fatalf("setMode(99) made %d write calls, want 0", *writeCalls)
+	}
+}

@@ -6,6 +6,8 @@
  */
 
 #include <stddef.h>
+#include <errno.h>
+#include <stdio.h>
 
 #include "libcap.h"
 
@@ -25,9 +27,53 @@ __attribute__((constructor (300))) void _libcap_initialize(void)
     int errno_saved = errno;
     _cap_mu_lock(&__libcap_mutex);
     if (!_cap_max_bits) {
+	cap_value_t min = 0, max = __CAP_MAXBITS;
+	int probe_failed = 0;
+
 	cap_set_syscall(NULL, NULL);
-	_binary_search(_cap_max_bits, cap_get_bound, 0, __CAP_MAXBITS,
-		       __CAP_BITS);
+	/*
+	 * Only EINVAL means a capability is out of range. Any
+	 * other probe error (for example EPERM from an inherited
+	 * seccomp filter) must not truncate the discovered
+	 * range, as that would silently skip bounding drops
+	 * for the higher capabilities; fall back to the largest
+	 * value defined at build time instead.
+	 */
+	while (min <= max) {
+	    cap_value_t mid = (min + max) / 2;
+
+	    if (cap_get_bound(mid) < 0) {
+		if (errno != EINVAL) {
+		    probe_failed = 1;
+		}
+		max = mid - 1;
+	    } else {
+		min = mid + 1;
+	    }
+	}
+	_cap_max_bits = (probe_failed || !min || min > __CAP_MAXBITS)
+	    ? __CAP_BITS : min;
+	/*
+	 * Cross-check against cap_last_cap: an inherited seccomp
+	 * filter returning EINVAL for PR_CAPBSET_READ above some
+	 * capability would otherwise truncate the discovered
+	 * range and silently skip bounding drops for the higher
+	 * capabilities. The proc file is not mediated by prctl
+	 * filters. Only ever widen the range from it, capped at
+	 * the build-time maximum.
+	 */
+	{
+	    FILE *f = fopen("/proc/sys/kernel/cap_last_cap", "r");
+	    if (f) {
+		long last = -1;
+		if (fscanf(f, "%ld", &last) == 1 && last >= 0 &&
+		    last + 1 > _cap_max_bits &&
+		    last + 1 <= __CAP_MAXBITS) {
+		    _cap_max_bits = last + 1;
+		}
+		fclose(f);
+	    }
+	}
     }
     _cap_mu_unlock(&__libcap_mutex);
     errno = errno_saved;

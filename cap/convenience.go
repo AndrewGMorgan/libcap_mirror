@@ -39,15 +39,24 @@ const (
 	prGetSecureBits = 27
 	prSetSecureBits = 28
 	prSetNoNewPrivs = 38
+	prGetNoNewPrivs = 39
 )
+
+func getSecbits() (Secbits, error) {
+	v, err := multisc.prctlrcall(prGetSecureBits, 0, 0)
+	if err != nil {
+		return 0, err
+	}
+	return Secbits(v), nil
+}
 
 // GetSecbits returns the current setting of the process' Secbits.
 func GetSecbits() Secbits {
-	v, err := multisc.prctlrcall(prGetSecureBits, 0, 0)
+	b, err := getSecbits()
 	if err != nil {
 		panic(err)
 	}
-	return Secbits(v)
+	return b
 }
 
 func (sc *syscaller) setSecbits(s Secbits) error {
@@ -83,6 +92,9 @@ const (
 // declared ModeUncertain.
 func GetMode() Mode {
 	b := GetSecbits()
+	if ^b == 0 {
+		return ModeUncertain
+	}
 	if b == 0 {
 		return ModeHybrid
 	}
@@ -131,11 +143,20 @@ func GetMode() Mode {
 // unrecognized libcap security mode.
 var ErrBadMode = errors.New("unsupported mode")
 
-func (sc *syscaller) setMode(m Mode) error {
+func (sc *syscaller) setMode(m Mode) (err error) {
+	switch m {
+	case ModeNoPriv, ModePure1EInit, ModePure1E, ModeHybrid:
+	default:
+		return ErrBadMode
+	}
 	w := GetProc()
 	defer func() {
-		w.ClearFlag(Effective)
-		sc.setProc(w)
+		if clearErr := w.ClearFlag(Effective); err == nil {
+			err = clearErr
+		}
+		if setErr := sc.setProc(w); err == nil {
+			err = setErr
+		}
 	}()
 
 	if err := w.SetFlag(Effective, true, SETPCAP); err != nil {
@@ -149,47 +170,89 @@ func (sc *syscaller) setMode(m Mode) error {
 		return sc.setSecbits(0)
 	}
 
+	// Accumulate the first error and keep attempting the
+	// remaining privilege drops, mirroring the C implementation:
+	// a failure must not leave more privilege than necessary.
+	var modeErr error
 	if m == ModeNoPriv || m == ModePure1EInit {
-		w.ClearFlag(Inheritable)
-	} else if m != ModePure1E {
-		return ErrBadMode
+		if err := w.ClearFlag(Inheritable); err != nil {
+			modeErr = err
+		}
 	}
 
 	sb := securedAmbientBits
-	if _, err := GetAmbient(0); err != nil {
-		sb = securedBasicBits
-	} else if err := sc.resetAmbient(); err != nil {
-		return err
+	_, probeErr := GetAmbient(0)
+	if probeErr == syscall.EINVAL {
+		// Existing ambient securebits prove the ambient API
+		// is supported, so an EINVAL probe was injected. A
+		// securebits probe error proves nothing either way,
+		// so it must not downgrade to the basic securebits.
+		ambientSupported := true
+		if b, err := getSecbits(); err == nil &&
+			b&SecbitNoCapAmbientRaise == 0 {
+			ambientSupported = false
+		}
+		// Attempt the clear; success proves ambient is empty.
+		// Only downgrade the securebits when support is
+		// disproven and the probe still returns EINVAL.
+		if err := sc.resetAmbient(); err != nil {
+			if modeErr == nil {
+				modeErr = err
+			}
+		} else if !ambientSupported {
+			if _, err := GetAmbient(0); err == syscall.EINVAL {
+				sb = securedBasicBits
+			}
+		}
+	} else if err := sc.resetAmbient(); err != nil && modeErr == nil {
+		modeErr = err
 	}
-
-	if err := sc.setSecbits(sb); err != nil {
-		return err
+	if err := sc.setSecbits(sb); err != nil && modeErr == nil {
+		modeErr = err
 	}
 
 	if m != ModeNoPriv {
-		return nil
+		return modeErr
 	}
 
-	for c := Value(0); sc.dropBound(c) == nil; c++ {
+	// Attempt every bounding drop in the known capability range,
+	// even if an earlier step failed. Note a failed ModeNoPriv is
+	// not retryable: securebits are locked and Permitted
+	// (including SETPCAP) is cleared by the deferred setProc.
+	for c := Value(0); c < MaxBits(); c++ {
+		if dropErr := sc.dropBound(c); dropErr != nil &&
+			modeErr == nil {
+			modeErr = dropErr
+		}
 	}
-	w.ClearFlag(Permitted)
-
-	// For good measure.
-	sc.prctlwcall6(prSetNoNewPrivs, 1, 0, 0, 0, 0)
-
-	return nil
+	if MaxBits() == 0 && modeErr == nil {
+		modeErr = syscall.EIO
+	}
+	if clearErr := w.ClearFlag(Permitted); clearErr != nil &&
+		modeErr == nil {
+		modeErr = clearErr
+	}
+	if _, nnpErr := sc.prctlwcall6(prSetNoNewPrivs, 1, 0, 0, 0, 0); nnpErr != nil &&
+		modeErr == nil {
+		modeErr = nnpErr
+	}
+	return modeErr
 }
 
 // Set attempts to enter the specified mode. An attempt is made to
 // enter the mode, so if you prefer this operation to be a no-op if
-// entering the same mode, call only if CurrentMode() disagrees with
+// entering the same mode, call only if GetMode() disagrees with
 // the desired mode.
 //
 // This function will raise cap.SETPCAP in order to achieve this
 // operation, and will completely lower the Effective Flag of the
 // process' Set before returning. This function may fail for lack of
 // permission or because (some of) the Secbits are already locked for
-// the current process.
+// the current process. ModeNoPriv also drops the whole bounding
+// set and sets no_new_privs. Only the first failure is reported,
+// and a failed ModeNoPriv is not retryable: securebits are locked
+// and Permitted is cleared. Any error means privilege may be
+// retained; do not exec less trusted code.
 func (m Mode) Set() error {
 	state, sc := scwStateSC()
 	defer scwSetState(launchBlocked, state, -1)
@@ -214,7 +277,16 @@ func (m Mode) String() string {
 	}
 }
 
+// validID reports whether id can be represented by a Linux uid_t or
+// gid_t. The all-ones value is reserved by the kernel as an invalid ID.
+func validID(id int) bool {
+	return id >= 0 && uint64(id) < uint64(^uint32(0))
+}
+
 func (sc *syscaller) setUID(uid int) error {
+	if !validID(uid) {
+		return syscall.EINVAL
+	}
 	w := GetProc()
 	defer func() {
 		w.ClearFlag(Effective)
@@ -234,7 +306,7 @@ func (sc *syscaller) setUID(uid int) error {
 		return err
 	}
 
-	if _, _, err := sc.w3(syscall.SYS_SETUID, uintptr(uid), 0, 0); err != 0 {
+	if _, _, err := sc.w3(sysSetUIDVariant, uintptr(uid), 0, 0); err != 0 {
 		return err
 	}
 	return nil
@@ -257,6 +329,14 @@ func SetUID(uid int) error {
 
 //go:uintptrescapes
 func (sc *syscaller) setGroups(gid int, suppl []int) error {
+	if !validID(gid) {
+		return syscall.EINVAL
+	}
+	for _, g := range suppl {
+		if !validID(g) {
+			return syscall.EINVAL
+		}
+	}
 	w := GetProc()
 	defer func() {
 		w.ClearFlag(Effective)
@@ -270,7 +350,7 @@ func (sc *syscaller) setGroups(gid int, suppl []int) error {
 		return err
 	}
 
-	if _, _, err := sc.w3(syscall.SYS_SETGID, uintptr(gid), 0, 0); err != 0 {
+	if _, _, err := sc.w3(sysSetGIDVariant, uintptr(gid), 0, 0); err != 0 {
 		return err
 	}
 	if len(suppl) == 0 {

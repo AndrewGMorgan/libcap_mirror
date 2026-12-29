@@ -515,7 +515,20 @@ static int _cap_set_mode(struct syscaller_s *sc, cap_mode_t flavor)
 {
     int ret;
     unsigned secbits = CAP_SECURED_BITS_AMBIENT;
-    cap_t working = cap_get_proc();
+    cap_t working;
+
+    switch (flavor) {
+    case CAP_MODE_NOPRIV:
+    case CAP_MODE_PURE1E_INIT:
+    case CAP_MODE_PURE1E:
+    case CAP_MODE_HYBRID:
+	break;
+    default:
+	errno = EINVAL;
+	return -1;
+    }
+
+    working = cap_get_proc();
 
     if (working == NULL) {
 	_cap_debug("getting current process' capabilities failed");
@@ -526,50 +539,147 @@ static int _cap_set_mode(struct syscaller_s *sc, cap_mode_t flavor)
 	_cap_set_proc(sc, working);
     if (ret == 0) {
 	cap_flag_t c;
+	int mode_errno = 0;
 
 	switch (flavor) {
 	case CAP_MODE_NOPRIV:
 	    /* fall through */
 	case CAP_MODE_PURE1E_INIT:
-	    (void) cap_clear_flag(working, CAP_INHERITABLE);
+	    if (cap_clear_flag(working, CAP_INHERITABLE) != 0 &&
+		!mode_errno) {
+		mode_errno = errno ? errno : EIO;
+	    }
 	    /* fall through */
-	case CAP_MODE_PURE1E:
-	    if (!CAP_AMBIENT_SUPPORTED()) {
-		secbits = CAP_SECURED_BITS_BASIC;
+	case CAP_MODE_PURE1E: {
+	    int ambient = cap_get_ambient(CAP_CHOWN);
+
+	    if (ambient >= 0) {
+		if (_cap_reset_ambient(sc) != 0 && !mode_errno) {
+		    mode_errno = errno ? errno : EIO;
+		}
+	    } else if (errno == EINVAL) {
+		/*
+		 * Ambient caps are unsupported, or a seccomp filter
+		 * returns EINVAL for the probe, which is
+		 * indistinguishable from an unsupported kernel unless
+		 * the current securebits already carry the ambient
+		 * raise lock, which only exists where ambient caps are
+		 * supported. Attempt the clear: if the probe still
+		 * returns EINVAL afterwards, treat ambient as
+		 * unsupported and use the basic securebits, unless
+		 * support is already proven, in which case the EINVAL
+		 * was injected and the ambient state is unknown.
+		 */
+		unsigned current_secbits = cap_get_secbits();
+		int ambient_supported = ~current_secbits == 0 ||
+		    (current_secbits & SECBIT_NO_CAP_AMBIENT_RAISE) != 0;
+		if (_cap_reset_ambient(sc) != 0) {
+		    if (!mode_errno) {
+			mode_errno = errno ? errno : EIO;
+		    }
+		} else if (!ambient_supported &&
+			   cap_get_ambient(CAP_CHOWN) < 0 &&
+			   errno == EINVAL) {
+		    /*
+		     * The clear succeeded, so ambient is empty either
+		     * way; only the choice of securebits remains.
+		     */
+		    secbits = CAP_SECURED_BITS_BASIC;
+		}
 	    } else {
-		ret = _cap_reset_ambient(sc);
-		if (ret) {
-		    break; /* ambient dropping failed */
+		/*
+		 * Ambient state is unknown: fail closed, but still
+		 * attempt the remaining privilege drops below. A
+		 * successful clear proves the set is empty.
+		 */
+		int probe_errno = errno;
+
+		if (_cap_reset_ambient(sc) != 0 && !mode_errno) {
+		    mode_errno = errno ? errno : probe_errno;
 		}
 	    }
-	    ret = _cap_set_secbits(sc, secbits);
+	    if (_cap_set_secbits(sc, secbits) != 0 && !mode_errno) {
+		mode_errno = errno ? errno : EIO;
+	    }
 	    if (flavor != CAP_MODE_NOPRIV) {
 		break;
 	    }
 
 	    /* just for "case CAP_MODE_NOPRIV:" */
 
-	    for (c = 0; cap_get_bound(c) >= 0; c++) {
-		(void) _cap_drop_bound(sc, c);
+	    /*
+	     * Attempt every bounding drop in the known capability
+	     * range, permitted clearing, and no_new_privs, even if
+	     * an earlier step failed, so a failure does not leave
+	     * more privilege than necessary. Note this is not
+	     * retryable: secbits are locked and permitted
+	     * (including CAP_SETPCAP) is cleared by the final
+	     * capset, so a caller that gets an error must not exec
+	     * less trusted code and cannot simply call
+	     * cap_set_mode() again.
+	     */
+	    for (c = 0; c < cap_max_bits(); c++) {
+		if (_cap_drop_bound(sc, c) != 0 && !mode_errno) {
+		    mode_errno = errno ? errno : EIO;
+		}
 	    }
-	    (void) cap_clear_flag(working, CAP_PERMITTED);
-
-	    /* for good measure */
-	    _cap_set_no_new_privs(sc);
+	    if (cap_max_bits() == 0 && !mode_errno) {
+		mode_errno = EIO;
+	    }
+	    if (cap_clear_flag(working, CAP_PERMITTED) != 0 &&
+		!mode_errno) {
+		mode_errno = errno ? errno : EIO;
+	    }
+	    if (_cap_set_no_new_privs(sc) != 0 && !mode_errno) {
+		mode_errno = errno ? errno : EIO;
+	    }
 	    break;
+	}
 	case CAP_MODE_HYBRID:
-	    ret = _cap_set_secbits(sc, 0);
+	    if (_cap_set_secbits(sc, 0) != 0 && !mode_errno) {
+		mode_errno = errno ? errno : EIO;
+	    }
 	    break;
 	default:
-	    errno = EINVAL;
-	    ret = -1;
+	    mode_errno = EINVAL;
 	    break;
+	}
+	if (mode_errno) {
+	    errno = mode_errno;
+	    ret = -1;
 	}
     }
 
-    (void) cap_clear_flag(working, CAP_EFFECTIVE);
-    ret = _cap_set_proc(sc, working) | ret;
-    (void) cap_free(working);
+    /*
+     * Apply the cleared effective set (and, for NOPRIV, the
+     * cleared permitted and inheritable sets). If this final
+     * capset fails, the kernel state still holds the earlier
+     * permitted, effective, and inheritable sets: the clearing
+     * above only happened in the working copy. The first mode
+     * error is reported in preference to this one, so callers
+     * must treat any error as "privilege may be retained" and
+     * must not exec less trusted code.
+     */
+    {
+	int olderrno = errno;
+	int clear_ret = cap_clear_flag(working, CAP_EFFECTIVE);
+	int set_ret = _cap_set_proc(sc, working);
+
+	if (ret == 0 && (clear_ret || set_ret)) {
+	    if (!errno) {
+		errno = EIO;
+	    }
+	    ret = -1;
+	} else if (ret != 0) {
+	    errno = olderrno;
+	}
+    }
+    {
+	int olderrno = errno;
+
+	(void) cap_free(working);
+	errno = olderrno;
+    }
     return ret;
 }
 
