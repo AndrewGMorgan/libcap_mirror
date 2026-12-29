@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
 
 #include "libcap.h"
 
@@ -269,6 +271,96 @@ static int test_prctl(void)
     return retval;
 }
 
+/*
+ * test_set_mode uses system calls that change nothing. The one to drop
+ * the bad_bound value fails, as does the one to set no_new_privs if
+ * bad_nnp is set, and the bad_capset'th call to capset.
+ */
+static long int bad_bound;
+static int drops, nnps, capsets, bad_nnp, bad_capset;
+
+static long int fake_syscall3(long int syscall_nr,
+			      long int arg1, long int arg2, long int arg3)
+{
+    if (syscall_nr == SYS_capset && ++capsets == bad_capset) {
+	errno = EACCES;
+	return -1;
+    }
+    if (syscall_nr == SYS_prctl && arg1 == PR_CAPBSET_DROP) {
+	drops++;
+	if (arg2 == bad_bound) {
+	    errno = EPERM;
+	    return -1;
+	}
+    }
+    return 0;
+}
+
+/*
+ * This one is only expected to set no_new_privs and, if the test was
+ * started with some raised, to clear the ambient capabilities.
+ */
+static long int fake_syscall6(long int syscall_nr,
+			      long int arg1, long int arg2, long int arg3,
+			      long int arg4, long int arg5, long int arg6)
+{
+    if (syscall_nr == SYS_prctl && arg1 == PR_CAP_AMBIENT
+	&& arg2 == PR_CAP_AMBIENT_CLEAR_ALL) {
+	return 0;
+    }
+    if (syscall_nr != SYS_prctl || arg1 != PR_SET_NO_NEW_PRIVS) {
+	printf("test_set_mode: unexpected 6 argument system call: %ld(%ld, ...)\n",
+	       syscall_nr, arg1);
+	fflush(stdout);
+	exit(1);
+    }
+    nnps++;
+    if (bad_nnp) {
+	errno = EINVAL;
+	return -1;
+    }
+    return 0;
+}
+
+static int test_set_mode(void)
+{
+    static const struct {
+	int bad_bound, bad_nnp, bad_capset, want, want_errno;
+    } vs[] = {
+	{ -1, 0, 0, 0, 0 },
+	{ 0, 0, 0, -1, EPERM },
+	{ CAP_SETPCAP, 0, 0, -1, EPERM },
+	{ -1, 1, 0, -1, EINVAL },
+	{ -1, 0, 2, -1, EACCES },
+    };
+    const int overrode = _libcap_overrode_syscalls;
+    int i, retval = 0;
+
+    _libcap_overrode_syscalls = 1;
+    cap_set_syscall(fake_syscall3, fake_syscall6);
+    for (i = 0; i < sizeof(vs)/sizeof(*vs); i++) {
+	bad_bound = vs[i].bad_bound;
+	bad_nnp = vs[i].bad_nnp;
+	bad_capset = vs[i].bad_capset;
+	drops = nnps = capsets = 0;
+	errno = 0;
+	int ret = cap_set_mode(CAP_MODE_NOPRIV);
+	if (ret != vs[i].want || (ret && errno != vs[i].want_errno)) {
+	    printf("test_set_mode[%d]: got=%d (errno=%d), want=%d (errno=%d)\n",
+		   i, ret, errno, vs[i].want, vs[i].want_errno);
+	    retval = -1;
+	}
+	if (drops != cap_max_bits() || nnps != 1 || capsets != 2) {
+	    printf("test_set_mode[%d]: got drops=%d nnps=%d capsets=%d, want %d, 1 and 2\n",
+		   i, drops, nnps, capsets, cap_max_bits());
+	    retval = -1;
+	}
+    }
+    cap_set_syscall(NULL, NULL);
+    _libcap_overrode_syscalls = overrode;
+    return retval;
+}
+
 int main(int argc, char **argv) {
     int result = 0;
 
@@ -281,6 +373,9 @@ int main(int argc, char **argv) {
     printf("test_short_bits: being called\n");
     fflush(stdout);
     result = test_short_bits() | result;
+    printf("test_set_mode: being called\n");
+    fflush(stdout);
+    result = test_set_mode() | result;
     printf("test_alloc: being called\n");
     fflush(stdout);
     result = test_alloc() | result;
