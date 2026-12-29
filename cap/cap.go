@@ -348,6 +348,9 @@ func (c *Set) Dup() (*Set, error) {
 // GetPID returns the capability set associated with the target process
 // id; pid=0 is an alias for current.
 func GetPID(pid int) (*Set, error) {
+	if pid < 0 || uint64(pid) > uint64(^uint32(0)>>1) {
+		return nil, syscall.EINVAL
+	}
 	v := NewSet()
 	if err := multisc.caprcall(syscall.SYS_CAPGET, &header{magic: magic, pid: int32(pid)}, v.flat); err != nil {
 		return nil, err
@@ -485,15 +488,34 @@ func SetAmbient(enable bool, val ...Value) error {
 func (sc *syscaller) resetAmbient() error {
 	var v bool
 	var err error
+	var probeErr error
+	c := Value(0)
 
-	for c := Value(0); !v; c++ {
+	for ; c < MaxBits() && !v; c++ {
 		if v, err = GetAmbient(c); err != nil {
-			// no non-zero values found.
-			return nil
+			probeErr = err
+			break
 		}
 	}
-	_, err = sc.prctlwcall6(prCapAmbient, prCapAmbientClearAll, 0, 0, 0, 0)
-	return err
+	if !v && probeErr == nil && MaxBits() != 0 {
+		// Every known bit probed clear.
+		return nil
+	}
+	// A raised bit was found, or the probe failed and the ambient
+	// state is unknown. Attempt the clear anyway: success proves the
+	// set is now empty. EINVAL from both the probe and the
+	// clear at c == 0 means the ambient API is unsupported; a
+	// seccomp filter returning EINVAL for both operations is
+	// indistinguishable from an unsupported kernel. Any other
+	// probe error (for example EPERM) means the state is
+	// unknown, so a failing clear is a failure.
+	if _, err = sc.prctlwcall6(prCapAmbient, prCapAmbientClearAll, 0, 0, 0, 0); err != nil {
+		if err == syscall.EINVAL && c == 0 && probeErr == syscall.EINVAL {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 // ResetAmbient attempts to ensure the Ambient set is fully

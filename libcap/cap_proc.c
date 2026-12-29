@@ -385,20 +385,54 @@ int cap_set_ambient(cap_value_t cap, cap_flag_value_t set)
 static int _cap_reset_ambient(struct syscaller_s *sc)
 {
     int olderrno = errno;
+    int probe_errno = 0;
     cap_value_t c;
     int result = 0;
 
-    for (c = 0; !result; c++) {
+    for (c = 0; c < cap_max_bits() && !result; c++) {
 	result = cap_get_ambient(c);
 	if (result < 0) {
-	    errno = olderrno;
-	    return 0;
+	    probe_errno = errno;
+	    break;
 	}
     }
+    if (!result && !probe_errno && cap_max_bits()) {
+	/* Every known bit probed clear. */
+	errno = olderrno;
+	return 0;
+    }
 
-    return _libcap_wprctl6(sc, PR_CAP_AMBIENT,
-			   pr_arg(PR_CAP_AMBIENT_CLEAR_ALL),
-			   pr_arg(0), pr_arg(0), pr_arg(0), pr_arg(0));
+    /*
+     * A raised bit was found, or the probe failed. In the latter
+     * case the ambient state is unknown (for example EPERM from
+     * seccomp), so attempt the clear anyway: success proves the
+     * set is now empty, and EINVAL at c == 0 means the ambient
+     * API is unsupported on this kernel. A seccomp filter that
+     * returns EINVAL for both operations is indistinguishable
+     * from an unsupported kernel.
+     */
+    result = _libcap_wprctl6_strict(sc, PR_CAP_AMBIENT,
+			     pr_arg(PR_CAP_AMBIENT_CLEAR_ALL),
+			     pr_arg(0), pr_arg(0), pr_arg(0), pr_arg(0));
+    if (result == 0) {
+	errno = olderrno;
+	return 0;
+    }
+    if (result == -1 && errno == EINVAL && c == 0 && probe_errno == EINVAL) {
+	/*
+	 * Both the probe and the clear returned EINVAL at cap 0:
+	 * ambient caps are unsupported on this kernel. If the
+	 * probe failed differently (for example EPERM from
+	 * seccomp), the ambient state is unknown and this is a
+	 * failure, not an unsupported kernel.
+	 */
+	errno = olderrno;
+	return 0;
+    }
+    if (result > 0 || !errno) {
+	errno = EIO;
+    }
+    return -1;
 }
 
 /*
