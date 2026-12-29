@@ -77,7 +77,6 @@ func TestResetAmbientProbeError(t *testing.T) {
 	}
 }
 
-
 func TestSetModeBadMode(t *testing.T) {
 	orig := multisc
 	sc, _, writeCalls := fakeSyscaller(orig, 0, 0)
@@ -86,5 +85,22 @@ func TestSetModeBadMode(t *testing.T) {
 	}
 	if *writeCalls != 0 {
 		t.Fatalf("setMode(99) made %d write calls, want 0", *writeCalls)
+	}
+}
+
+func TestGetModeSecbitsError(t *testing.T) {
+	orig := multisc
+	defer func() { multisc = orig }()
+	sc, _, _ := fakeSyscaller(orig, 0, 0)
+	realR3 := orig.r3
+	sc.r3 = func(trap, a1, a2, a3 uintptr) (uintptr, uintptr, syscall.Errno) {
+		if a1 == prGetSecureBits {
+			return 0, 0, syscall.EPERM
+		}
+		return realR3(trap, a1, a2, a3)
+	}
+	multisc = sc
+	if m := GetMode(); m != ModeUncertain {
+		t.Fatalf("GetMode with secbits probe blocked = %v, want ModeUncertain", m)
 	}
 }

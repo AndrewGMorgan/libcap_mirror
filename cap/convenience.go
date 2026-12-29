@@ -91,8 +91,8 @@ const (
 // a Mode. This function always succeeds. Unfamiliar modes are
 // declared ModeUncertain.
 func GetMode() Mode {
-	b := GetSecbits()
-	if ^b == 0 {
+	b, err := getSecbits()
+	if err != nil || ^b == 0 {
 		return ModeUncertain
 	}
 	if b == 0 {
@@ -102,10 +102,15 @@ func GetMode() Mode {
 		return ModeUncertain
 	}
 
-	for c := Value(0); ; c++ {
+	for c := Value(0); c < MaxBits(); c++ {
 		v, err := GetAmbient(c)
 		if err != nil {
-			if c != 0 && b != securedAmbientBits {
+			// EINVAL at c == 0 without the ambient raise
+			// lock is indistinguishable from an
+			// unsupported kernel; EINVAL at any in-range
+			// capability above 0 means unknown state.
+			if err != syscall.EINVAL || c != 0 ||
+				b&SecbitNoCapAmbientRaise != 0 {
 				return ModeUncertain
 			}
 			break
@@ -115,7 +120,10 @@ func GetMode() Mode {
 		}
 	}
 
-	w := GetProc()
+	w, err := GetPID(0)
+	if err != nil {
+		return ModeUncertain
+	}
 	e := NewSet()
 	cf, _ := w.Cf(e)
 
@@ -126,14 +134,29 @@ func GetMode() Mode {
 		return ModePure1EInit
 	}
 
-	for c := Value(0); ; c++ {
+	if MaxBits() == 0 {
+		return ModeUncertain
+	}
+	for c := Value(0); c < MaxBits(); c++ {
 		v, err := GetBound(c)
 		if err != nil {
-			break
+			// Every capability below MaxBits exists, so
+			// any probe error means the bounding state
+			// is unknown.
+			return ModeUncertain
 		}
 		if v {
 			return ModePure1EInit
 		}
+	}
+
+	// ModeNoPriv also requires no_new_privs; without it a file
+	// capability or setuid binary could regain privilege
+	// across exec.
+	if v, err := multisc.prctlrcall(prGetNoNewPrivs, 0, 0); err != nil {
+		return ModeUncertain
+	} else if v != 1 {
+		return ModePure1EInit
 	}
 
 	return ModeNoPriv
@@ -149,7 +172,10 @@ func (sc *syscaller) setMode(m Mode) (err error) {
 	default:
 		return ErrBadMode
 	}
-	w := GetProc()
+	w, err := GetPID(0)
+	if err != nil {
+		return err
+	}
 	defer func() {
 		if clearErr := w.ClearFlag(Effective); err == nil {
 			err = clearErr
@@ -287,7 +313,10 @@ func (sc *syscaller) setUID(uid int) error {
 	if !validID(uid) {
 		return syscall.EINVAL
 	}
-	w := GetProc()
+	w, err := GetPID(0)
+	if err != nil {
+		return err
+	}
 	defer func() {
 		w.ClearFlag(Effective)
 		sc.setProc(w)
@@ -337,7 +366,10 @@ func (sc *syscaller) setGroups(gid int, suppl []int) error {
 			return syscall.EINVAL
 		}
 	}
-	w := GetProc()
+	w, err := GetPID(0)
+	if err != nil {
+		return err
+	}
 	defer func() {
 		w.ClearFlag(Effective)
 		sc.setProc(w)

@@ -703,33 +703,45 @@ int cap_set_mode(cap_mode_t flavor)
  */
 cap_mode_t cap_get_mode(void)
 {
+    int entry_errno = errno;
     unsigned secbits = cap_get_secbits();
     if (~secbits == 0) {
 	/* system call failed? So no idea what mode we are in... */
+	errno = entry_errno;
 	return CAP_MODE_UNCERTAIN;
     }
     if (secbits == 0) {
+	errno = entry_errno;
 	return CAP_MODE_HYBRID;
     }
     if ((secbits & CAP_SECURED_BITS_BASIC) != CAP_SECURED_BITS_BASIC) {
+	errno = entry_errno;
 	return CAP_MODE_UNCERTAIN;
     }
 
     /* validate ambient is not set */
-    int olderrno = errno;
-    int ret = 0, cf;
+    int ret = 0, cf = 0;
     cap_value_t c;
-    for (c = 0; !ret; c++) {
+    for (c = 0; c < cap_max_bits() && !ret; c++) {
 	ret = cap_get_ambient(c);
 	if (ret == -1) {
-	    errno = olderrno;
-	    if (c && secbits != CAP_SECURED_BITS_AMBIENT) {
+	    int ambient_errno = errno;
+	    errno = entry_errno;
+	    /*
+	     * EINVAL at c == 0 without the ambient raise lock is
+	     * indistinguishable from an unsupported kernel. EINVAL
+	     * at any in-range capability above 0 is not: that
+	     * capability exists, so the ambient state is unknown.
+	     */
+	    if (ambient_errno != EINVAL || c ||
+		(secbits & SECBIT_NO_CAP_AMBIENT_RAISE)) {
 		return CAP_MODE_UNCERTAIN;
 	    }
 	    ret = 0;
 	    break;
 	}
 	if (ret) {
+	    errno = entry_errno;
 	    return CAP_MODE_UNCERTAIN;
 	}
     }
@@ -747,27 +759,61 @@ cap_mode_t cap_get_mode(void)
     }
     cap_free(empty);
     cap_free(working);
-    if (ret != 0) {
+    if (ret != 0 || cf < 0) {
+	errno = entry_errno;
 	return CAP_MODE_UNCERTAIN;
     }
 
     if (CAP_DIFFERS(cf, CAP_INHERITABLE)) {
+	errno = entry_errno;
 	return CAP_MODE_PURE1E;
     }
     if (CAP_DIFFERS(cf, CAP_PERMITTED) || CAP_DIFFERS(cf, CAP_EFFECTIVE)) {
+	errno = entry_errno;
 	return CAP_MODE_PURE1E_INIT;
     }
 
-    for (c = 0; ; c++) {
+    if (!cap_max_bits()) {
+	errno = entry_errno;
+	return CAP_MODE_UNCERTAIN;
+    }
+    for (c = 0; c < cap_max_bits(); c++) {
 	int v = cap_get_bound(c);
 	if (v == -1) {
-	    break;
+	    /*
+	     * Every capability below cap_max_bits() exists, so
+	     * any probe error, EINVAL included, means the
+	     * bounding state is unknown (for example a seccomp
+	     * filter returning EINVAL for PR_CAPBSET_READ).
+	     */
+	    errno = entry_errno;
+	    return CAP_MODE_UNCERTAIN;
 	}
 	if (v) {
+	    errno = entry_errno;
 	    return CAP_MODE_PURE1E_INIT;
 	}
     }
 
+    /*
+     * NOPRIV also requires no_new_privs. Without it, a file
+     * capability or setuid binary could still regain privilege
+     * across exec, so do not report NOPRIV unless it is set.
+     */
+    {
+	int nnp = prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0);
+
+	if (nnp < 0) {
+	    errno = entry_errno;
+	    return CAP_MODE_UNCERTAIN;
+	}
+	if (nnp != 1) {
+	    errno = entry_errno;
+	    return CAP_MODE_PURE1E_INIT;
+	}
+    }
+
+    errno = entry_errno;
     return CAP_MODE_NOPRIV;
 }
 
