@@ -54,12 +54,18 @@ typedef enum {
     _PSX_EXITING = 3,
 } psx_tracker_state_t;
 
+typedef enum {
+    _PSX_SIG_DONE = 0,
+    _PSX_SIG_PRIMED = 1,
+    _PSX_SIG_ACCEPTED = 2,
+} psx_sig_thread_state_t;
+
 /*
  * Tracking threads is done via a hash map of these objects.
  */
 typedef struct psx_thread_ref_s {
     long sweep;
-    long pending;
+    psx_sig_thread_state_t pending;
     long tid;
     long retval;
 } psx_thread_ref_t;
@@ -76,7 +82,7 @@ typedef struct psx_thread_ref_s {
  * libcap's psx_syscall() support.
  */
 typedef struct {
-    long pid;
+    long pid, active_tid;
     char *pid_path;
 
     psx_mutex_t state_mu;

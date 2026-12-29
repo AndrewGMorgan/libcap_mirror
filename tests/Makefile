@@ -67,6 +67,7 @@ sudotest: test
 ifeq ($(PTHREADS),yes)
 	$(MAKE) run_libcap_psx_launch_test run_exploit_test
 endif
+	$(MAKE) run_sudo_psx_concurrent_test
 
 # unprivileged
 run_chroot_setter_test: chroot_setter_test
@@ -83,6 +84,9 @@ psx_test: psx_test.c $(DEPS)
 
 run_psx_concurrent_test: psx_concurrent_test
 	./psx_concurrent_test
+
+run_sudo_psx_concurrent_test: psx_concurrent_test
+	$(SUDO) ./psx_concurrent_test
 
 psx_concurrent_test: psx_concurrent_test.c $(DEPS)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) $< -o $@ $(LINKEXTRA) $(LIBPSXLIB)

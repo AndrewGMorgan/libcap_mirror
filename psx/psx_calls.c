@@ -189,10 +189,24 @@ __attribute__((target("arm")))
 #endif
 static void psx_posix_syscall_actor(int signum, siginfo_t *info, void *ignore) {
     /* bail early to the next in the chain if not something we recognize */
-    if (signum != _psx_value(&psx_tracker.psx_sig) ||
-	!_psx_value(&psx_tracker.cmd.active) ||
-	info == NULL || info->si_code != SI_TKILL ||
-	info->si_pid != _psx_value(&psx_tracker.pid)) {
+    long tid = _psx_gettid();
+    /* The psx_tracker.active_tid cannot be from a valid PSX initiated call. */
+    int is_psx_call = (tid != _psx_value(&psx_tracker.active_tid) &&
+		       signum == _psx_value(&psx_tracker.psx_sig) &&
+		       _psx_value(&psx_tracker.cmd.active) &&
+		       info != NULL && info->si_code == SI_TKILL &&
+		       info->si_pid == _psx_value(&psx_tracker.pid));
+    if (is_psx_call) {
+	psx_map_lock();
+	psx_thread_ref_t *ref =
+	    &psx_tracker.map[psx_mix(tid) & psx_tracker.map_mask];
+	is_psx_call = ref->tid == tid && ref->pending == _PSX_SIG_PRIMED;
+	if (is_psx_call) {
+	    ref->pending = _PSX_SIG_ACCEPTED; /* signal acked for this thread */
+	}
+	psx_map_unlock();
+    }
+    if (!is_psx_call) {
 	psx_actions_t *actions;
 	void (*chained_actor)(int, siginfo_t *,void *);
 	actions = psx_tracker.actions;
@@ -248,12 +262,11 @@ static void psx_posix_syscall_actor(int signum, siginfo_t *info, void *ignore) {
      * communicate the result of the thread's attempt to perform the
      * syscall.
      */
-    long tid = _psx_gettid();
     psx_map_lock();
     psx_thread_ref_t *ref =
 	&psx_tracker.map[psx_mix(tid) & psx_tracker.map_mask];
     ref->retval = retval;
-    ref->pending = 0;
+    ref->pending = _PSX_SIG_DONE;
     psx_map_unlock();
 
     /*

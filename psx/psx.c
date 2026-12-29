@@ -353,6 +353,8 @@ long int __psx_syscall(long int syscall_nr, ...) {
 
     int restore_errno = errno;
     psx_new_state(_PSX_SETUP, _PSX_SYSCALL);
+    long self = _psx_gettid();
+    _psx_initialize(&psx_tracker.active_tid, self);
 
     /*
      * To avoid deadlocks it is not safe to use psx_lock() until
@@ -370,7 +372,7 @@ long int __psx_syscall(long int syscall_nr, ...) {
 	   psx_tracker.map_entries*sizeof(psx_thread_ref_t));
     psx_map_unlock();
 
-    long self = _psx_gettid(), sweep = 1;
+    long sweep = 1;
     int some, incomplete, mismatch = 0, verified = 0;
     do {
 	incomplete = 0;  /* count threads to return from signal handler */
@@ -455,7 +457,7 @@ long int __psx_syscall(long int syscall_nr, ...) {
 		     */
 		    psx_map_lock();
 		    x->tid = tid;
-		    x->pending = 1;
+		    x->pending = _PSX_SIG_PRIMED;
 		    psx_map_unlock();
 
 		    /*
@@ -476,7 +478,7 @@ long int __psx_syscall(long int syscall_nr, ...) {
 		psx_map_lock();
 		x->sweep = sweep;
 		incomplete++;
-		if (x->pending) {
+		if (x->pending != _PSX_SIG_DONE) {
 		    some++;
 		} else if (x->retval != ret) {
 		    mismatch = 1;
@@ -558,6 +560,7 @@ long int __psx_syscall(long int syscall_nr, ...) {
 	psx_unlock();
     }
     errno = restore_errno;
+    _psx_initialize(&psx_tracker.active_tid, 0);
     psx_new_state(_PSX_SYSCALL, _PSX_IDLE);
 
 defer:
