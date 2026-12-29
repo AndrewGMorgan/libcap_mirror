@@ -279,10 +279,14 @@ static void _psx_cleanup(void) {
 	switch (psx_tracker.state) {
 	case _PSX_IDLE:
 	    psx_tracker.state = _PSX_EXITING;
+	    psx_restore_sigaction();
 	    free(psx_tracker.actions);
+	    psx_tracker.actions = NULL;
 	    psx_resize_map(0, 0, 0);
 	    free(psx_tracker.pid_path);
-	    /* FALL THROUGH */
+	    psx_tracker.pid_path = NULL;
+	    psx_tracker.initialized = 0;
+	    /* FALL THROUGH - note psx_tracker.pid is still set to getpid() */
 	case _PSX_EXITING: /* If called twice, just treat it as no-op. */
 	    psx_unlock();
 	    return;
