@@ -1,5 +1,10 @@
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "libcap.h"
 
@@ -170,7 +175,22 @@ static int test_alloc(void)
 	goto drop_iab;
     }
 
-    cap_launcher_set_chroot(launcher, "/tmp");
+    if (cap_launcher_set_chroot(launcher, "/tmp") != 0 ||
+	cap_launcher_set_chroot(launcher, "/var") != 0 ||
+	cap_launcher_set_chroot(launcher, NULL) != 0 ||
+	cap_launcher_set_chroot(launcher, "/tmp") != 0) {
+	printf("failed to update/clear launcher chroot\n");
+	fflush(stdout);
+	retval = -1;
+	goto drop_launcher;
+    }
+    errno = 0;
+    if (cap_launcher_set_iab(launcher, (cap_iab_t) c) != NULL || errno != EINVAL) {
+	printf("launcher accepted invalid cap_iab_t\n");
+	fflush(stdout);
+	retval = -1;
+	goto drop_launcher;
+    }
     if (cap_launcher_set_iab(launcher, iab) != NULL) {
 	printf("unable to replace iab in launcher\n");
 	fflush(stdout);
@@ -254,6 +274,63 @@ drop_c:
     return retval;
 }
 
+static int test_copy_int(void)
+{
+    int retval = 0;
+    cap_t c, d;
+    char *ext;
+    ssize_t size;
+
+    /* NULL external set must fail closed, not dereference cap_ext. */
+    errno = 0;
+    if (cap_copy_int_check(NULL, 64) != NULL || errno != EINVAL) {
+	printf("cap_copy_int_check(NULL) should fail with EINVAL\n");
+	retval = -1;
+    }
+
+    c = cap_init();
+    if (c == NULL) {
+	perror("test_copy_int failed to allocate a set");
+	return -1;
+    }
+    size = cap_size(c);
+    ext = malloc(size);
+    if (ext == NULL || cap_copy_ext(ext, c, size) != size) {
+	printf("test_copy_int failed to export a set\n");
+	free(ext);
+	retval = -1;
+	goto drop_c;
+    }
+
+    /* A valid external set still round-trips. */
+    d = cap_copy_int_check(ext, size);
+    if (d == NULL || cap_compare(c, d)) {
+	printf("cap_copy_int_check(valid) should round-trip\n");
+	retval = -1;
+    }
+    if (d != NULL && cap_free(d)) {
+	perror("test_copy_int failed to free imported set");
+	retval = -1;
+    }
+
+    /* Byte 4 is length_of_capset, after the 4-byte magic.  An
+     * oversized value must be rejected, not silently truncated. */
+    ext[4] = (char) 0xff;
+    errno = 0;
+    if (cap_copy_int(ext) != NULL || errno != EINVAL) {
+	printf("cap_copy_int(oversized) should fail with EINVAL\n");
+	retval = -1;
+    }
+
+    free(ext);
+drop_c:
+    if (cap_free(c)) {
+	perror("test_copy_int failed to free set");
+	retval = -1;
+    }
+    return retval;
+}
+
 static int test_prctl(void)
 {
     int ret, retval=0;
@@ -267,6 +344,102 @@ static int test_prctl(void)
 	retval = -1;
     }
     return retval;
+}
+
+static int test_cap_from_name(void)
+{
+    cap_value_t v = -1;
+    int retval = 0;
+    static const char * const bad[] = {
+	"cap_sys_admin=ep", "cap_sys_admin ", "21garbage", "0x15junk",
+	"cap_sys_admin,cap_chown", "cap_nope", "", NULL
+    };
+    int i;
+
+    if (cap_from_name("cap_sys_admin", &v) != 0 || v != CAP_SYS_ADMIN) {
+	printf("cap_from_name(cap_sys_admin) failed\n");
+	retval = -1;
+    }
+    if (cap_from_name("21", &v) != 0 || v != CAP_SYS_ADMIN) {
+	printf("cap_from_name(21) failed\n");
+	retval = -1;
+    }
+    for (i = 0; bad[i] != NULL; i++) {
+	errno = 0;
+	if (cap_from_name(bad[i], &v) != -1 || errno != EINVAL) {
+	    printf("cap_from_name(%s) should fail with EINVAL\n", bad[i]);
+	    retval = -1;
+	}
+    }
+    errno = 0;
+    if (cap_from_name(NULL, &v) != -1 || errno != EINVAL) {
+	printf("cap_from_name(NULL) should fail with EINVAL\n");
+	retval = -1;
+    }
+    return retval;
+}
+
+static int custom_syscall3_calls;
+static int custom_syscall6_calls;
+
+static long int test_syscall3(long int nr, long int a, long int b, long int c)
+{
+    custom_syscall3_calls++;
+    return syscall(nr, a, b, c);
+}
+
+static long int test_syscall6(long int nr, long int a, long int b, long int c,
+			      long int d, long int e, long int f)
+{
+    custom_syscall6_calls++;
+    return syscall(nr, a, b, c, d, e, f);
+}
+
+static int wait_child(pid_t child, const char *what)
+{
+    int status;
+    while (waitpid(child, &status, 0) < 0) {
+	if (errno != EINTR) {
+	    printf("%s: waitpid failed: %s\n", what, strerror(errno));
+	    return -1;
+	}
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+	printf("%s: child status 0x%x\n", what, status);
+	return -1;
+    }
+    return 0;
+}
+
+/*
+ * Regression test for cap_set_syscall(). Note: if this test is
+ * ever linked with libpsx, the child passes even on unpatched
+ * code, because libpsx already enables the override flag; the
+ * in-tree build links cap_test without libpsx, which is the
+ * configuration where the bug lived.
+ */
+static int test_set_syscall(void)
+{
+    pid_t child;
+
+    child = fork();
+    if (child == 0) {
+	cap_t caps;
+	custom_syscall3_calls = 0;
+	custom_syscall6_calls = 0;
+	cap_set_syscall(test_syscall3, test_syscall6);
+	caps = cap_get_proc();
+	if (caps == NULL || cap_set_proc(caps) != 0 ||
+	    cap_prctlw(PR_SET_NAME, (long int) "cap_test", 0, 0, 0, 0) != 0) {
+	    _exit(2);
+	}
+	_exit(custom_syscall3_calls && custom_syscall6_calls ? 0 : 3);
+    }
+    if (child < 0 || wait_child(child, "cap_set_syscall handlers") != 0) {
+	printf("cap_set_syscall() handlers were not used\n");
+	return -1;
+    }
+    return 0;
 }
 
 int main(int argc, char **argv) {
@@ -284,9 +457,18 @@ int main(int argc, char **argv) {
     printf("test_alloc: being called\n");
     fflush(stdout);
     result = test_alloc() | result;
+    printf("test_copy_int: being called\n");
+    fflush(stdout);
+    result = test_copy_int() | result;
     printf("test_prctl: being called\n");
     fflush(stdout);
     result = test_prctl() | result;
+    printf("test_cap_from_name: being called\n");
+    fflush(stdout);
+    result = test_cap_from_name() | result;
+    printf("test_set_syscall: being called\n");
+    fflush(stdout);
+    result = test_set_syscall() | result;
     printf("tested\n");
     fflush(stdout);
 

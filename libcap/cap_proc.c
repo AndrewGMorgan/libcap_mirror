@@ -75,7 +75,15 @@ __attribute__((visibility ("hidden"))) int _libcap_overrode_syscalls = 1;
 /*
  * cap_set_syscall overrides the state setting syscalls that libcap does.
  * Generally, you don't need to call this manually: libcap tries hard to
- * set things up appropriately.
+ * set things up appropriately. Passing either handler as NULL restores
+ * the default (libpsx, if linked, otherwise libc) handlers. Custom
+ * handlers must follow the syscall() convention: return -1 and set
+ * errno on failure; success preserves errno. Install handlers
+ * before creating threads. The launcher's own mode, IAB, uid,
+ * gid and chroot steps do not use custom handlers; a launcher
+ * callback calling libcap state functions does. Read probes
+ * (cap_get_bound(), cap_get_ambient(), cap_get_secbits()) are
+ * not mediated by custom handlers either.
  */
 void cap_set_syscall(long int (*new_syscall)(long int,
 					     long int, long int, long int),
@@ -83,19 +91,77 @@ void cap_set_syscall(long int (*new_syscall)(long int,
 						     long int, long int,
 						     long int, long int,
 						     long int)) {
-    if (new_syscall == NULL) {
+    if (new_syscall == NULL || new_syscall6 == NULL) {
 	psx_load_syscalls(&multithread.three, &multithread.six);
     } else {
 	multithread.three = new_syscall;
 	multithread.six = new_syscall6;
+	_libcap_overrode_syscalls = 1;
     }
+}
+
+/*
+ * Invoke a custom handler and normalize its return: success
+ * (>= 0) preserves errno, failure is -1 with errno set. A
+ * handler returning -1 without errno, or a negative value
+ * other than -1, fails with EIO.
+ */
+static long int _libcap_invoke3(struct syscaller_s *sc, long int nr,
+				long int a1, long int a2, long int a3)
+{
+    int olderrno = errno;
+    long int ret;
+
+    errno = 0;
+    ret = sc->three(nr, a1, a2, a3);
+    if (ret >= 0) {
+	errno = olderrno;
+	return ret;
+    }
+    if (ret != -1 || !errno) {
+	errno = EIO;
+    }
+    return -1;
+}
+
+static long int _libcap_invoke6(struct syscaller_s *sc, long int nr,
+				long int a1, long int a2, long int a3,
+				long int a4, long int a5, long int a6)
+{
+    int olderrno = errno;
+    long int ret;
+
+    errno = 0;
+    ret = sc->six(nr, a1, a2, a3, a4, a5, a6);
+    if (ret >= 0) {
+	errno = olderrno;
+	return ret;
+    }
+    if (ret != -1 || !errno) {
+	errno = EIO;
+    }
+    return -1;
+}
+
+/* Strict variant for syscalls that only return 0 or -1. */
+static int _libcap_invoke3_strict(struct syscaller_s *sc, long int nr,
+				  long int a1, long int a2, long int a3)
+{
+    long int ret = _libcap_invoke3(sc, nr, a1, a2, a3);
+
+    if (ret > 0) {
+	errno = EIO;
+	return -1;
+    }
+    return ret;
 }
 
 static int _libcap_capset(struct syscaller_s *sc,
 			  cap_user_header_t header, const cap_user_data_t data)
 {
     if (_libcap_overrode_syscalls) {
-	return sc->three(SYS_capset, (long int) header, (long int) data, 0);
+	return _libcap_invoke3_strict(sc, SYS_capset,
+				      (long int) header, (long int) data, 0);
     }
     return capset(header, data);
 }
@@ -104,13 +170,7 @@ static int _libcap_wprctl3(struct syscaller_s *sc,
 			   long int pr_cmd, long int arg1, long int arg2)
 {
     if (_libcap_overrode_syscalls) {
-	int result;
-	result = sc->three(SYS_prctl, pr_cmd, arg1, arg2);
-	if (result >= 0) {
-	    return result;
-	}
-	errno = -result;
-	return -1;
+	return _libcap_invoke3(sc, SYS_prctl, pr_cmd, arg1, arg2);
     }
     return prctl(pr_cmd, arg1, arg2, 0, 0, 0);
 }
@@ -120,15 +180,36 @@ static int _libcap_wprctl6(struct syscaller_s *sc,
 			   long int arg3, long int arg4, long int arg5)
 {
     if (_libcap_overrode_syscalls) {
-	int result;
-	result = sc->six(SYS_prctl, pr_cmd, arg1, arg2, arg3, arg4, arg5);
-	if (result >= 0) {
-	    return result;
-	}
-	errno = -result;
-	return -1;
+	return _libcap_invoke6(sc, SYS_prctl, pr_cmd, arg1, arg2,
+			       arg3, arg4, arg5);
     }
     return prctl(pr_cmd, arg1, arg2, arg3, arg4, arg5);
+}
+
+/* Strict variants for prctl commands that only return 0 or -1. */
+static int _libcap_wprctl3_strict(struct syscaller_s *sc,
+				  long int pr_cmd, long int arg1, long int arg2)
+{
+    long int ret = _libcap_wprctl3(sc, pr_cmd, arg1, arg2);
+
+    if (ret > 0) {
+	errno = EIO;
+	return -1;
+    }
+    return ret;
+}
+
+static int _libcap_wprctl6_strict(struct syscaller_s *sc,
+				  long int pr_cmd, long int arg1, long int arg2,
+				  long int arg3, long int arg4, long int arg5)
+{
+    long int ret = _libcap_wprctl6(sc, pr_cmd, arg1, arg2, arg3, arg4, arg5);
+
+    if (ret > 0) {
+	errno = EIO;
+	return -1;
+    }
+    return ret;
 }
 
 /*
@@ -257,7 +338,7 @@ int cap_get_bound(cap_value_t cap)
 
 static int _cap_drop_bound(struct syscaller_s *sc, cap_value_t cap)
 {
-    return _libcap_wprctl3(sc, PR_CAPBSET_DROP, pr_arg(cap), pr_arg(0));
+    return _libcap_wprctl3_strict(sc, PR_CAPBSET_DROP, pr_arg(cap), pr_arg(0));
 }
 
 /* drop a capability from the bounding set */
@@ -270,14 +351,8 @@ int cap_drop_bound(cap_value_t cap) {
 
 int cap_get_ambient(cap_value_t cap)
 {
-    int result;
-    result = prctl(PR_CAP_AMBIENT, pr_arg(PR_CAP_AMBIENT_IS_SET),
-		   pr_arg(cap), pr_arg(0), pr_arg(0));
-    if (result < 0) {
-	errno = -result;
-	return -1;
-    }
-    return result;
+    return prctl(PR_CAP_AMBIENT, pr_arg(PR_CAP_AMBIENT_IS_SET),
+		 pr_arg(cap), pr_arg(0), pr_arg(0));
 }
 
 static int _cap_set_ambient(struct syscaller_s *sc,
@@ -295,7 +370,7 @@ static int _cap_set_ambient(struct syscaller_s *sc,
 	errno = EINVAL;
 	return -1;
     }
-    return _libcap_wprctl6(sc, PR_CAP_AMBIENT, pr_arg(val), pr_arg(cap),
+    return _libcap_wprctl6_strict(sc, PR_CAP_AMBIENT, pr_arg(val), pr_arg(cap),
 			   pr_arg(0), pr_arg(0), pr_arg(0));
 }
 
@@ -315,7 +390,7 @@ static int _cap_reset_ambient(struct syscaller_s *sc)
 
     for (c = 0; !result; c++) {
 	result = cap_get_ambient(c);
-	if (result == -1) {
+	if (result < 0) {
 	    errno = olderrno;
 	    return 0;
 	}
@@ -347,7 +422,7 @@ unsigned cap_get_secbits(void)
 
 static int _cap_set_secbits(struct syscaller_s *sc, unsigned bits)
 {
-    return _libcap_wprctl3(sc, PR_SET_SECUREBITS, bits, 0);
+    return _libcap_wprctl3_strict(sc, PR_SET_SECUREBITS, bits, 0);
 }
 
 /*
@@ -361,9 +436,9 @@ int cap_set_secbits(unsigned bits)
 /*
  * Attempt to raise the no new privs prctl value.
  */
-static void _cap_set_no_new_privs(struct syscaller_s *sc)
+static int _cap_set_no_new_privs(struct syscaller_s *sc)
 {
-    (void) _libcap_wprctl6(sc, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0);
+    return _libcap_wprctl6_strict(sc, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0);
 }
 
 /*
@@ -485,7 +560,10 @@ int cap_set_mode(cap_mode_t flavor)
 cap_mode_t cap_get_mode(void)
 {
     unsigned secbits = cap_get_secbits();
-
+    if (~secbits == 0) {
+	/* system call failed? So no idea what mode we are in... */
+	return CAP_MODE_UNCERTAIN;
+    }
     if (secbits == 0) {
 	return CAP_MODE_HYBRID;
     }
@@ -549,6 +627,49 @@ cap_mode_t cap_get_mode(void)
     return CAP_MODE_NOPRIV;
 }
 
+/*
+ * Changing the uid/gid of a process must use the 32-bit-clean system
+ * calls. On 32-bit architectures that predate the Linux 2.4 uid_t/gid_t
+ * widening (i386, arm, ...), the bare SYS_setuid/SYS_setgid/SYS_setgroups
+ * numbers refer to the legacy system calls that operate on a 16-bit
+ * identifier and *silently truncate* any value that does not fit. The
+ * glibc setuid()/setgid()/setgroups() wrappers avoid this by issuing the
+ * *32 variants, but the psx syscall path that libcap uses to perform a
+ * (POSIX semantics, all-threads) credential change bypasses glibc, so we
+ * must select the wide variants ourselves. Getting this wrong is a
+ * security problem rather than a mere portability nit: e.g. an attempt to
+ * drop privilege to uid 0x10000 would be truncated to uid 0, leaving the
+ * process running as root.
+ */
+#if defined(__arm__) || defined(__i386__) || \
+    defined(__i486__) || defined(__i586__) || defined(__i686__)
+#define sys_setuid_variant     SYS_setuid32
+#define sys_setgid_variant     SYS_setgid32
+#define sys_setgroups_variant  SYS_setgroups32
+#else
+#define sys_setuid_variant     SYS_setuid
+#define sys_setgid_variant     SYS_setgid
+#define sys_setgroups_variant  SYS_setgroups
+#endif
+
+/*
+ * Whenever the kernel exposes the legacy 16-bit credential system calls
+ * it also exposes the 32-bit-clean *32 variants. Assert at build time
+ * that we never regress to a truncating variant on such architectures.
+ */
+#ifdef SYS_setuid32
+libcap_static_assert(sys_setuid_variant == SYS_setuid32,
+		     setuid_syscall_must_be_32bit_clean);
+#endif
+#ifdef SYS_setgid32
+libcap_static_assert(sys_setgid_variant == SYS_setgid32,
+		     setgid_syscall_must_be_32bit_clean);
+#endif
+#ifdef SYS_setgroups32
+libcap_static_assert(sys_setgroups_variant == SYS_setgroups32,
+		     setgroups_syscall_must_be_32bit_clean);
+#endif
+
 static int _cap_setuid(struct syscaller_s *sc, uid_t uid)
 {
     const cap_value_t raise_cap_setuid[] = {CAP_SETUID};
@@ -566,21 +687,18 @@ static int _cap_setuid(struct syscaller_s *sc, uid_t uid)
      * compliant way for the code below to work, so we are either
      * all-broken or not-broken and don't allow for "sort of working".
      */
-    (void) _libcap_wprctl3(sc, PR_SET_KEEPCAPS, 1, 0);
+    (void) _libcap_wprctl3_strict(sc, PR_SET_KEEPCAPS, 1, 0);
     int ret = _cap_set_proc(sc, working);
     if (ret == 0) {
 	if (_libcap_overrode_syscalls) {
-	    ret = sc->three(SYS_setuid, (long int) uid, 0, 0);
-	    if (ret < 0) {
-		errno = -ret;
-		ret = -1;
-	    }
+	    ret = _libcap_invoke3_strict(sc, sys_setuid_variant,
+				     (long int) uid, 0, 0);
 	} else {
 	    ret = setuid(uid);
 	}
     }
     int olderrno = errno;
-    (void) _libcap_wprctl3(sc, PR_SET_KEEPCAPS, 0, 0);
+    (void) _libcap_wprctl3_strict(sc, PR_SET_KEEPCAPS, 0, 0);
     (void) cap_clear_flag(working, CAP_EFFECTIVE);
     (void) _cap_set_proc(sc, working);
     (void) cap_free(working);
@@ -599,13 +717,6 @@ int cap_setuid(uid_t uid)
 {
     return _cap_setuid(&multithread, uid);
 }
-
-#if defined(__arm__) || defined(__i386__) || \
-    defined(__i486__) || defined(__i586__) || defined(__i686__)
-#define sys_setgroups_variant  SYS_setgroups32
-#else
-#define sys_setgroups_variant  SYS_setgroups
-#endif
 
 static int _cap_setgroups(struct syscaller_s *sc,
 			  gid_t gid, size_t ngroups, const gid_t groups[])
@@ -628,15 +739,13 @@ static int _cap_setgroups(struct syscaller_s *sc,
     int ret = _cap_set_proc(sc, working);
     if (_libcap_overrode_syscalls) {
 	if (ret == 0) {
-	    ret = sc->three(SYS_setgid, (long int) gid, 0, 0);
+	    ret = _libcap_invoke3_strict(sc, sys_setgid_variant,
+				     (long int) gid, 0, 0);
 	}
 	if (ret == 0) {
-	    ret = sc->three(sys_setgroups_variant, (long int) ngroups,
-			    (long int) groups, 0);
-	}
-	if (ret < 0) {
-	    errno = -ret;
-	    ret = -1;
+	    ret = _libcap_invoke3_strict(sc, sys_setgroups_variant,
+				     (long int) ngroups,
+				     (long int) groups, 0);
 	}
     } else {
 	if (ret == 0) {
@@ -787,11 +896,23 @@ static int _cap_iab_set_proc(struct syscaller_s *sc, cap_iab_t iab)
     }
 
 done:
-    (void) cap_set_proc(temp);
+    {
+	int olderrno = errno;
+	int ret2 = _cap_set_proc(sc, temp);
+	if (ret == 0) {
+	    ret = ret2;
+	} else {
+	    errno = olderrno;
+	}
+    }
 
 defer:
-    cap_free(working);
-    cap_free(temp);
+    {
+	int olderrno = errno;
+	cap_free(working);
+	cap_free(temp);
+	errno = olderrno;
+    }
 
     return ret;
 }
@@ -899,7 +1020,7 @@ int cap_launcher_set_mode(cap_launch_t attr, cap_mode_t flavor)
  */
 cap_iab_t cap_launcher_set_iab(cap_launch_t attr, cap_iab_t iab)
 {
-    if (!good_cap_launch_t(attr)) {
+    if (!good_cap_launch_t(attr) || (iab != NULL && !good_cap_iab_t(iab))) {
 	errno = EINVAL;
 	return NULL;
     }
@@ -922,12 +1043,20 @@ cap_iab_t cap_launcher_set_iab(cap_launch_t attr, cap_iab_t iab)
  */
 int cap_launcher_set_chroot(cap_launch_t attr, const char *chroot)
 {
+    char *copy = NULL;
     if (!good_cap_launch_t(attr)) {
 	errno = EINVAL;
 	return -1;
     }
+    if (chroot != NULL) {
+	copy = _libcap_strdup(chroot);
+	if (copy == NULL) {
+	    return -1;
+	}
+    }
     _cap_mu_lock(&attr->mutex);
-    attr->chroot = _libcap_strdup(chroot);
+    cap_free(attr->chroot);
+    attr->chroot = copy;
     _cap_mu_unlock(&attr->mutex);
     return 0;
 }
@@ -945,11 +1074,8 @@ static int _cap_chroot(struct syscaller_s *sc, const char *root)
     int ret = _cap_set_proc(sc, working);
     if (ret == 0) {
 	if (_libcap_overrode_syscalls) {
-	    ret = sc->three(SYS_chroot, (long int) root, 0, 0);
-	    if (ret < 0) {
-		errno = -ret;
-		ret = -1;
-	    }
+	    ret = _libcap_invoke3_strict(sc, SYS_chroot,
+				     (long int) root, 0, 0);
 	} else {
 	    ret = chroot(root);
 	}
@@ -1020,7 +1146,7 @@ defer:
     my_errno = errno;
     for (;;) {
 	int n = write(fd, &my_errno, sizeof(my_errno));
-	if (n < 0 && errno == EAGAIN) {
+	if (n < 0 && errno == EINTR) {
 	    continue;
 	}
 	break;
@@ -1093,12 +1219,14 @@ pid_t cap_launch(cap_launch_t attr, void *detail) {
 	if (n == 0) {
 	    goto defer;
 	}
-	if (n < 0 && errno == EAGAIN) {
+	if (n < 0 && errno == EINTR) {
 	    continue;
 	}
 	waitpid(child, &ignored, 0);
 	child = -1;
-	my_errno = ECHILD;
+	if (n != sizeof(my_errno)) {
+	    my_errno = ECHILD;
+	}
 	break;
     }
 
