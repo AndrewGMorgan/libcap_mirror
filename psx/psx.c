@@ -197,9 +197,15 @@ static void _psx_cleanup(void) {
 	psx_cond_wait();
     }
     psx_tracker.state = _PSX_EXITING;
+    psx_restore_sigaction();
     free(psx_tracker.actions);
+    psx_tracker.actions = NULL;
     free(psx_tracker.map);
+    psx_tracker.map = NULL;
     free(psx_tracker.pid_path);
+    psx_tracker.pid_path = NULL;
+    psx_tracker.initialized = 0;
+    psx_tracker.pid = 0;
     psx_unlock();
 }
 
