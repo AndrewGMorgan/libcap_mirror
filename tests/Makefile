@@ -61,6 +61,7 @@ ifeq ($(PTHREADS),yes)
 	$(MAKE) run_psx_concurrent_test
 	$(MAKE) run_psx_map_test
 	$(MAKE) run_psx_cleanup_test
+	$(MAKE) run_psx_exit_test
 ifeq ($(SHARED),yes)
 	$(MAKE) run_b219174
 endif
@@ -119,6 +120,12 @@ run_psx_cleanup_test: psx_cleanup_test
 	./psx_cleanup_test
 
 psx_cleanup_test: psx_cleanup_test.c $(DEPS)
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) $< -o $@ $(LINKEXTRA) $(LIBPSXLIB)
+
+run_psx_exit_test: psx_exit_test
+	./psx_exit_test
+
+psx_exit_test: psx_exit_test.c $(DEPS)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) $< -o $@ $(LINKEXTRA) $(LIBPSXLIB)
 
 run_libcap_psx_test: libcap_psx_test
@@ -204,7 +211,7 @@ endif
 
 clean:
 	rm -f psx_test psx_concurrent_test psx_map_test libcap_psx_test
-	rm -f libcap_launch_test psx_cleanup_test
+	rm -f libcap_launch_test psx_cleanup_test psx_exit_test
 	rm -f uns_test chroot_setter_test modes_test nopriv_reject_test *~
 	rm -f libcap_launch_test libcap_psx_launch_test core noop
 	rm -f exploit noexploit exploit.o weaver.so b219174

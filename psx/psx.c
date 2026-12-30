@@ -187,6 +187,8 @@ static void _psx_cleanup(void);
  */
 static void psx_syscall_start(void)
 {
+    static int registered;
+
     psx_tracker.initialized = 1;
     /*
      * All sorts of things are assumed by Linux and glibc and/or musl
@@ -218,7 +220,16 @@ static void psx_syscall_start(void)
     psx_set_map(256);
     psx_map_unlock();
 
-    atexit(_psx_cleanup);
+    /*
+     * Once is enough. A child fork()ed while another thread was in
+     * exit() starts things again, but it must not call atexit(): that
+     * thread may have held the lock libc has for it, and nothing
+     * releases that lock in the child.
+     */
+    if (!registered) {
+	registered = 1;
+	atexit(_psx_cleanup);
+    }
 }
 
 /*
@@ -266,8 +277,11 @@ __attribute__((visibility ("hidden"))) void psx_cond_wait(void)
 
 /*
  * _psx_cleanup its called when the program exits. It is used to free
- * any memory used by the thread tracker. The exception is the mmap()ed
- * thread map: a child fork()ed by a later exit handler may yet use it.
+ * any memory used by the thread tracker.
+ *
+ * This process can't use psx_syscall() any more, but a child fork()ed
+ * from now on can: its pid is not psx_tracker.pid, so psx_lock() will
+ * initialize things again for it.
  */
 static void _psx_cleanup(void) {
     /*
@@ -280,12 +294,17 @@ static void _psx_cleanup(void) {
 	case _PSX_IDLE:
 	    psx_tracker.state = _PSX_EXITING;
 	    psx_restore_sigaction();
+	    /*
+	     * Another thread can fork() at any time, so clear this
+	     * before anything is released. Otherwise, the child uses
+	     * what is already gone.
+	     */
+	    _psx_initialize(&psx_tracker.initialized, 0);
 	    free(psx_tracker.actions);
 	    psx_tracker.actions = NULL;
 	    psx_resize_map(0, 0, 0);
 	    free(psx_tracker.pid_path);
 	    psx_tracker.pid_path = NULL;
-	    psx_tracker.initialized = 0;
 	    /* FALL THROUGH - note psx_tracker.pid is still set to getpid() */
 	case _PSX_EXITING: /* If called twice, just treat it as no-op. */
 	    psx_unlock();
