@@ -50,6 +50,7 @@ fail_capsh --decode=CapEff:0000003fffffffff --print
 fail_capsh --decode=3junk --print
 fail_capsh --has-a=63
 fail_capsh --has-b=63
+fail_capsh --dropped=63
 
 # Validate that PATH expansion works
 PATH=$(/bin/pwd)/junk:$(/bin/pwd) capsh == == == --modes

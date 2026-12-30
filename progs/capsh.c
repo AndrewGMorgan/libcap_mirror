@@ -568,7 +568,7 @@ int main(int argc, char *argv[], char *envp[])
 			argv[i] + 10);
 		exit(1);
 	    }
-	    if (cap_get_bound(cap) > 0) {
+	    if (cap_get_bound(cap) != 0) {
 		fprintf(stderr, "cap[%s] raised in bounding vector\n",
 			argv[i]+10);
 		exit(1);
