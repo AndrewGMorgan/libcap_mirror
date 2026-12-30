@@ -212,7 +212,6 @@ static void psx_syscall_start(void)
     psx_tracker.pid_path =
 	calloc(1, 3*sizeof(psx_tracker.pid) + sizeof(taskdir_fmt));
     psx_tracker.psx_sig = PSX_SIG;
-    psx_tracker.actions = calloc(2, psx_actions_size());
 
     psx_map_lock();
     psx_set_map(256);
@@ -298,8 +297,6 @@ static void _psx_cleanup(void) {
 	     * what is already gone.
 	     */
 	    _psx_initialize(&psx_tracker.initialized, 0);
-	    free(psx_tracker.actions);
-	    psx_tracker.actions = NULL;
 	    psx_resize_map(0, 0, 0);
 	    free(psx_tracker.pid_path);
 	    psx_tracker.pid_path = NULL;

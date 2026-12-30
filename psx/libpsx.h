@@ -101,9 +101,6 @@ typedef struct {
 	int active;
     } cmd;
 
-    /* This is kept opaque here, but its details are known to psx_calls.c */
-    void *actions;
-
     /*
      * These entries have their own lock - which shouldn't be used by
      * any single thread in both normal code and signal handler
@@ -117,7 +114,6 @@ typedef struct {
 
 /* defined in psx_calls.c */
 extern psx_tracker_t psx_tracker;
-extern int psx_actions_size(void);
 extern void psx_confirm_sigaction(void);
 extern void psx_restore_sigaction(void);
 

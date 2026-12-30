@@ -3,6 +3,8 @@
  *
  * - a child fork()ed by another thread at any time during the exit can
  *   use psx_syscall().
+ * - setuid() returns in the other threads. For that, libc signals each
+ *   thread, and it uses the same signal as psx does.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -21,7 +23,12 @@
 #define FORK_RUNS 100
 #define FORKERS 3
 
+#define SETUID_RUNS 200
+#define SETTERS 2
+#define SLEEPERS 8
+
 static volatile int forked;
+static long setuids;
 
 static void *forker(void *arg)
 {
@@ -33,6 +40,26 @@ static void *forker(void *arg)
 	}
 	forked = 1;
 	usleep(50);
+    }
+    return arg;
+}
+
+static void *setter(void *arg)
+{
+    for (;;) {
+	if (setuid(getuid()) != 0) {
+	    perror("setuid");
+	    _exit(1);
+	}
+	__atomic_fetch_add(&setuids, 1, __ATOMIC_SEQ_CST);
+    }
+    return arg;
+}
+
+static void *sleeper(void *arg)
+{
+    for (;;) {
+	pause();
     }
     return arg;
 }
@@ -55,6 +82,35 @@ static void exit_with_forks(int run)
     while (!forked) {
 	usleep(10);
     }
+    usleep(run * 7);
+    exit(0);
+}
+
+/* an exit handler that runs after the psx code has cleaned up */
+static void check_setuids(void)
+{
+    long was = __atomic_load_n(&setuids, __ATOMIC_SEQ_CST);
+    int i;
+    for (i = 0; i < 10000; i++) {
+	/* one that was past setuid() already may count once more */
+	if (__atomic_load_n(&setuids, __ATOMIC_SEQ_CST) > was + SETTERS) {
+	    return;
+	}
+	usleep(i < 50 ? 20 : 1000);
+    }
+    fprintf(stderr, "setuid() never returns\n");
+    _exit(1);
+}
+
+static void exit_with_setuids(int run)
+{
+    if (atexit(check_setuids) != 0) {
+	perror("atexit");
+	_exit(1);
+    }
+    start(sleeper, SLEEPERS);
+    start(setter, SETTERS);
+    psx_syscall(SYS_getpid, 0);
     usleep(run * 7);
     exit(0);
 }
@@ -94,6 +150,7 @@ int main(void)
 	return 1;
     }
     try("child fork()ed during exit()", exit_with_forks, FORK_RUNS);
+    try("setuid() during exit()", exit_with_setuids, SETUID_RUNS);
     printf("psx_exit_test PASSED\n");
     return 0;
 }
