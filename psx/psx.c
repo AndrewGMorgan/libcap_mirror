@@ -107,18 +107,71 @@ __attribute__((visibility ("hidden"))) void psx_map_unlock(void)
  */
 static void psx_set_map(int size)
 {
-    void *map = mmap(NULL, size * sizeof(psx_thread_ref_t),
-		     PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
-		     -1, 0);
-    if (map == MAP_FAILED) {
-	static const char msg[] = "psx: no memory for thread map - aborting\n";
-	/* Terminate the program since the PSX mechanism can't work. */
-	syscall(SYS_write, STDERR_FILENO, msg, sizeof(msg) - 1);
-	kill(getpid(), SIGKILL);
+    void *map = NULL;
+
+    if (size > 0) {
+	map = mmap(NULL, size * sizeof(psx_thread_ref_t),
+			 PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+			 -1, 0);
+	if (map == MAP_FAILED) {
+	    static const char msg[] = "psx: no memory for thread map - aborting\n";
+	    /* Terminate the program since the PSX mechanism can't work. */
+	    syscall(SYS_write, STDERR_FILENO, msg, sizeof(msg) - 1);
+	    kill(getpid(), SIGKILL);
+	}
     }
     psx_tracker.map_entries = size;
     psx_tracker.map_mask = size - 1;
     psx_tracker.map = map;
+}
+
+/*
+ * psx_resize_map is called psx_map_unlock()ed.
+ *
+ * This is where we can change the size of the map. The preserve
+ * boolean indicates that the caller wants existing entries in the map
+ * to migrate to the new map. A size of 0 will eliminate the map
+ * completely.
+ *
+ * This code operates with raw system calls to avoid deadlocking inside
+ * libc memory (re)allocation code.
+ */
+static void psx_resize_map(long size, int preserve, long ok_sweep)
+{
+    long old_entries;
+    psx_thread_ref_t *old;
+
+    psx_map_lock();
+
+    old_entries = psx_tracker.map_entries;
+    old = psx_tracker.map;
+
+    psx_set_map(size);
+
+    if (size > 0 && preserve) {
+	long mask;
+	int i;
+
+	mask = psx_tracker.map_mask;
+	for (i = 0; i < old_entries; i++) {
+	    psx_thread_ref_t *y = &old[i];
+	    if (y->sweep < ok_sweep) {
+		/* no longer care about this entry */
+		continue;
+	    }
+	    psx_thread_ref_t *z =
+		&psx_tracker.map[psx_mix(y->tid) & mask];
+	    z->tid = y->tid;
+	    z->pending = y->pending;
+	    z->retval = y->retval;
+	    z->sweep = y->sweep;
+	}
+    }
+    psx_map_unlock();
+
+    if (old != NULL) {
+	syscall(SYS_munmap, old, old_entries*sizeof(*old));
+    }
 }
 
 /*
@@ -227,6 +280,7 @@ static void _psx_cleanup(void) {
 	case _PSX_IDLE:
 	    psx_tracker.state = _PSX_EXITING;
 	    free(psx_tracker.actions);
+	    psx_resize_map(0, 0, 0);
 	    free(psx_tracker.pid_path);
 	    /* FALL THROUGH */
 	case _PSX_EXITING: /* If called twice, just treat it as no-op. */
@@ -307,6 +361,9 @@ static long int __psx_immediate_syscall(long int syscall_nr,
  * directories instead. The whole of the psx functionality is really
  * low level, and only aimed at supporting Linux with its non-POSIX
  * LWP threading model, so we're OK with that.
+ *
+ * This same observation also applies to the thread tracking map
+ * array.
  */
 
 #define BUF_SIZE 4096
@@ -445,27 +502,7 @@ long int __psx_syscall(long int syscall_nr, ...) {
 				break;
 			    }
 			}
-			psx_map_lock();
-			psx_thread_ref_t *old = psx_tracker.map;
-			long old_entries = psx_tracker.map_entries;
-			psx_set_map(entries);
-			long ok_sweep = sweep - 1;
-			for (i = 0; i < old_entries; i++) {
-			    psx_thread_ref_t *y = &old[i];
-			    if (y->sweep < ok_sweep) {
-				/* no longer care about this entry */
-				continue;
-			    }
-			    psx_thread_ref_t *z =
-				&psx_tracker.map[psx_mix(y->tid) & mask];
-			    z->tid = y->tid;
-			    z->pending = y->pending;
-			    z->retval = y->retval;
-			    z->sweep = y->sweep;
-			}
-			psx_map_unlock();
-			/* raw: musl's munmap() can wait for other threads */
-			syscall(SYS_munmap, old, old_entries*sizeof(*old));
+			psx_resize_map(entries, 1, sweep - 1);
 			x = &psx_tracker.map[mix & mask];
 		    }
 		    /*
