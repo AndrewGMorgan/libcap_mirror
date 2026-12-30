@@ -66,14 +66,18 @@ static void _pam_log(int err, const char *format, ...)
 }
 
 /*
- * load_groups obtains the list all of the groups associated with the
- * requested user: gid & supplemental groups. It returns 0 on success, 1
- * if the user is unknown, and -1 if the groups could not be obtained.
+ * load_groups obtains the list of all the groups associated with the
+ * requested user: gid and supplemental groups. It returns 0 on
+ * success, 1 if the user is unknown, and -1 if the groups could not
+ * be obtained.
  */
-static int load_groups(const char *user, char ***groups, int *groups_n) {
+static int load_groups(const char *user, char ***groups, int *groups_n)
+{
     struct passwd *pwd;
-    gid_t grps[NGROUPS_MAX];
-    int ngrps = NGROUPS_MAX;
+    gid_t *grps = NULL;
+    int ngrps = 32;
+    int capacity = ngrps;
+    int ret;
 
     *groups = NULL;
     *groups_n = 0;
@@ -83,13 +87,34 @@ static int load_groups(const char *user, char ***groups, int *groups_n) {
 	return 1;
     }
 
-    /* must include at least pwd->pw_gid, hence < 1 test. */
-    if (getgrouplist(user, pwd->pw_gid, grps, &ngrps) < 1) {
+    grps = calloc(capacity, sizeof(gid_t));
+    if (grps == NULL) {
 	return -1;
+    }
+
+    ret = getgrouplist(user, pwd->pw_gid, grps, &ngrps);
+    if (ret < 1) {
+	free(grps);
+	if (ngrps <= capacity) {
+	    return -1;
+	}
+	gid_t *tmp = calloc(ngrps, sizeof(gid_t));
+	if (tmp == NULL) {
+	    return -1;
+	}
+	grps = tmp;
+
+	/* getgrouplist() reported the required size; retry once. */
+	ret = getgrouplist(user, pwd->pw_gid, grps, &ngrps);
+	if (ret < 1) {
+	    free(grps);
+	    return -1;
+	}
     }
 
     *groups = calloc(ngrps, sizeof(char *));
     if (*groups == NULL) {
+	free(grps);
 	return -1;
     }
     int g_n = 0, i;
@@ -107,11 +132,13 @@ static int load_groups(const char *user, char ***groups, int *groups_n) {
 		_pam_drop((*groups)[g_n]);
 	    }
 	    _pam_drop(*groups);
+	    free(grps);
 	    return -1;
 	}
 	g_n++;
     }
 
+    free(grps);
     *groups_n = g_n;
     return 0;
 }
