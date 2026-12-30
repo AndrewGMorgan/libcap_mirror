@@ -123,6 +123,8 @@ DYNAMIC := $(shell if [ ! -d "$(topdir)/.git" ]; then echo $(SHARED); else echo 
 
 PAM_CAP ?= $(shell if [ -f /usr/include/security/pam_modules.h ]; then echo $(SHARED) ; else echo no ; fi)
 
+HAVE_LINUX_FILTER := $(shell echo '#include <linux/filter.h>' | $(CC) $(CPPFLAGS) $(CFLAGS) -E - >/dev/null 2>&1 && echo yes || echo no)
+
 # If your system does not support pthreads, override this as "no".
 #
 #    make PTHREADS=no ...

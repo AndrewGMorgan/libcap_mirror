@@ -67,7 +67,9 @@ endif
 endif
 
 sudotest: test
+ifeq ($(HAVE_LINUX_FILTER),yes)
 	$(MAKE) run_nopriv_reject_test
+endif
 	$(MAKE) run_uns_test
 	$(MAKE) run_libcap_launch_test
 ifeq ($(PTHREADS),yes)
