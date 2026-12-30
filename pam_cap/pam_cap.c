@@ -157,7 +157,7 @@ static int read_capability_line(FILE *cap_file, char *buffer, size_t size)
 
 static char *read_capabilities_for_user(const char *user, const char *source,
 					int unknown_user_ok,
-					const char *fallback)
+					const char *fallback, int debug)
 {
     char *cap_string = NULL;
     char buffer[CAP_FILE_BUFFER_SIZE], *line;
@@ -180,6 +180,10 @@ static char *read_capabilities_for_user(const char *user, const char *source,
     cap_file = fopen(source, "r");
     if (cap_file == NULL) {
 	D(("failed to open capability file"));
+	if (debug) {
+	    _pam_log(LOG_ERR, "unable to open config file %s: %s", source,
+		     strerror(errno));
+	}
 	goto defer;
     }
     /*
@@ -195,11 +199,19 @@ static char *read_capabilities_for_user(const char *user, const char *source,
 	   " writable file", source));
 	if (fstat(fileno(cap_file), &sb) != 0) {
 	    D(("unable to fstat config file: %d", errno));
+	    if (debug) {
+		_pam_log(LOG_ERR, "ignoring config file %s: unable to fstat: %s",
+			 source, strerror(errno));
+	    }
 	    goto close_out_file;
 	}
 	if ((sb.st_mode & S_IWOTH) != 0) {
 	    D(("open failed [%s] is world writable test: security hole",
 	       source));
+	    if (debug) {
+		_pam_log(LOG_ERR, "ignoring config file %s: world writable",
+			 source);
+	    }
 	    goto close_out_file;
 	}
     }
@@ -275,6 +287,10 @@ static char *read_capabilities_for_user(const char *user, const char *source,
 
 	cap_text = NULL;
 	line = NULL;
+    }
+    if (line_status == CAP_FILE_INVALID && debug) {
+	_pam_log(LOG_ERR, "invalid record in config file %s: using [none]",
+		 source);
     }
 
 close_out_file:
@@ -386,7 +402,7 @@ static int set_capabilities(struct pam_cap_s *cs)
 					   cs->conf_filename
 					   ? cs->conf_filename:USER_CAP_FILE,
 					   cs->unknown_user_ok,
-					   cs->fallback);
+					   cs->fallback, cs->debug);
     if (conf_caps == NULL) {
 	D(("no capabilities found for user [%s]", cs->user));
 	goto cleanup_cap_s;
@@ -439,11 +455,19 @@ static int set_capabilities(struct pam_cap_s *cs)
 		free(h);
 		D(("unable to cache capabilities for delayed setting: %d",
 		   ret));
+		if (cs->debug) {
+		    _pam_log(LOG_ERR, "unable to defer capabilities for %s: %d",
+			     cs->user, ret);
+		}
 		/* since ok=0, the module will return PAM_IGNORE */
 		cap_free(iab);
 	    }
 	} else {
 	    D(("no memory for hand-off and deferred IAB application"));
+	    if (cs->debug) {
+		_pam_log(LOG_ERR, "unable to defer capabilities for %s: %s",
+			 cs->user, strerror(errno));
+	    }
 	}
 	iab = NULL;
     } else if (!cap_iab_set_proc(iab)) {
@@ -549,7 +573,7 @@ int pam_sm_authenticate(pam_handle_t *pamh, int flags,
 					   pcs.conf_filename
 					   ? pcs.conf_filename:USER_CAP_FILE,
 					   pcs.unknown_user_ok,
-					   pcs.fallback);
+					   pcs.fallback, pcs.debug);
     memset(&pcs, 0, sizeof(pcs));
 
     if (conf_caps) {

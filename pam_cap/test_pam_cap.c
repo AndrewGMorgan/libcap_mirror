@@ -7,8 +7,21 @@
 
 #define _DEFAULT_SOURCE
 
+#include <stdarg.h>
+#include <stdio.h>
+#include <syslog.h>
 #include <unistd.h>
 #include <sys/types.h>
+
+/* Capture what the module logs, instead of sending it to syslog. */
+static int logged;
+static char last_log[1024];
+
+static void test_vsyslog(int priority, const char *format, va_list args) {
+    vsnprintf(last_log, sizeof(last_log), format, args);
+    logged++;
+}
+#define vsyslog test_vsyslog
 
 #include "./pam_cap.c"
 
@@ -261,7 +274,7 @@ static int test_config(const void *contents, size_t length,
     }
     config = NULL;
 
-    iab_text = read_capabilities_for_user("alpha", filename, 1, NULL);
+    iab_text = read_capabilities_for_user("alpha", filename, 1, NULL, 0);
     if (iab_text == NULL || strcmp(iab_text, want) != 0) {
 	printf("%s parsing error: got=%s, want=%s\n", label,
 	       iab_text == NULL ? "<null>" : iab_text, want);
@@ -380,6 +393,83 @@ static int test_autoauth(void) {
 }
 
 /*
+ * Verify that problems which keep a config rule from being used are
+ * logged, but only with the "debug" module argument.
+ */
+static int test_debug_logging(void) {
+    struct {
+	const char *config;	/* NULL if args[0] already sets config= */
+	const char *args[4];
+	const char *want;	/* NULL if nothing should be logged */
+    } vs[] = {
+	{ NULL, { "config=/dev/null", NULL }, NULL },
+	{ NULL, { "config=./no-such.conf", NULL }, "unable to open" },
+	{ NULL, { "config=./incapable.conf", NULL }, "world writable" },
+	{ "cap_chown beta\n", { NULL }, NULL },
+	{ "# \001\ncap_chown beta\n", { NULL }, NULL },
+	{ "cap_kill \001\n!cap_chown alpha\n", { NULL }, "invalid record" },
+	{ "cap_no_such alpha\n", { NULL }, "unable to parse" },
+	/* The pam_set_data() above always fails. */
+	{ "cap_chown alpha\n", { NULL, "defer", NULL }, "unable to defer" },
+	{ NULL, { NULL }, NULL }
+    };
+    pam_handle_t *pamh = (pam_handle_t *) vs;	/* ignored, but not NULL */
+    int i, debug, status = 0;
+
+    test_user = "alpha";
+    for (i = 0; vs[i].config != NULL || vs[i].args[0] != NULL; i++) {
+	char config[] = "config=./config-test.XXXXXX", *filename = config + 7;
+	int argc = 1;
+
+	if (vs[i].config != NULL) {
+	    int fd = mkstemp(filename);
+	    FILE *f = fd < 0 ? NULL : fdopen(fd, "w");
+	    const char *c;
+	    if (f == NULL) {
+		perror("unable to create config file");
+		exit(1);
+	    }
+	    for (c = vs[i].config; *c; c++) {
+		fputc(*c == '\001' ? '\0' : *c, f);	/* \001 is for NUL */
+	    }
+	    fclose(f);
+	    vs[i].args[0] = config;
+	}
+	while (vs[i].args[argc] != NULL) {
+	    argc++;
+	}
+
+	for (debug = 0; debug < 2; debug++) {
+	    const char *want = debug ? vs[i].want : NULL;
+
+	    if (debug) {
+		vs[i].args[argc++] = "debug";
+	    }
+	    logged = 0;
+	    last_log[0] = '\0';
+	    if (pam_sm_setcred(pamh, PAM_ESTABLISH_CRED, argc, vs[i].args)
+		== PAM_SYSTEM_ERR) {
+		printf("test_debug_logging[%d]: debug=%d setcred failed\n",
+		       i, debug);
+		status = 1;
+	    }
+	    if (logged != (want != NULL) ||
+		(want != NULL && strstr(last_log, want) == NULL)) {
+		printf("test_debug_logging[%d]: debug=%d logged=%d [%s],"
+		       " want=[%s]\n", i, debug, logged, last_log,
+		       want == NULL ? "" : want);
+		status = 1;
+	    }
+	}
+	if (vs[i].config != NULL) {
+	    unlink(filename);
+	}
+    }
+    test_user = NULL;
+    return status;
+}
+
+/*
  * args: user a b i config-args...
  */
 int main(int argc, char *argv[]) {
@@ -389,29 +479,29 @@ int main(int argc, char *argv[]) {
 	printf("failed to parse arguments\n");
 	exit(1);
     }
-    if (read_capabilities_for_user("alpha", "/dev/null", 1, NULL) != NULL) {
+    if (read_capabilities_for_user("alpha", "/dev/null", 1, NULL, 0) != NULL) {
 	printf("/dev/null should return no capabilities\n");
 	exit(1);
     }
-    if (read_capabilities_for_user("unknown", "capability.conf", 0, NULL) != NULL) {
+    if (read_capabilities_for_user("unknown", "capability.conf", 0, NULL, 0) != NULL) {
 	printf("capability.conf should return no capabilities for unknown\n");
 	exit(1);
     }
-    char *iab_text = read_capabilities_for_user("alpha", "./incapable.conf", 1, NULL);
+    char *iab_text = read_capabilities_for_user("alpha", "./incapable.conf", 1, NULL, 0);
     if (iab_text != NULL) {
 	printf("./incapable.conf is world writable and should grant no capabilities: got=%s\n",
 	       iab_text);
 	free(iab_text);
 	exit(1);
     }
-    iab_text = read_capabilities_for_user("zeta", "./sudotest.conf", 0, NULL);
+    iab_text = read_capabilities_for_user("zeta", "./sudotest.conf", 0, NULL, 0);
     if (iab_text != NULL) {
 	printf("./sudotest.conf should grant (zeta a non-user) no capabilities: got=%s\n",
 	       iab_text);
 	free(iab_text);
 	exit(1);
     }
-    iab_text = read_capabilities_for_user("zeta", "./sudotest.conf", 1, NULL);
+    iab_text = read_capabilities_for_user("zeta", "./sudotest.conf", 1, NULL, 0);
     if (iab_text == NULL) {
 	printf("./sudotest.conf should grant (zeta a non-user) capabilities: got=NULL\n");
 	free(iab_text);
@@ -427,6 +517,9 @@ int main(int argc, char *argv[]) {
 	exit(1);
     }
     if (test_autoauth()) {
+	exit(1);
+    }
+    if (test_debug_logging()) {
 	exit(1);
     }
 
