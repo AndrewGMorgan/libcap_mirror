@@ -44,7 +44,7 @@ SO_MAIN(int argc, char **argv)
     printf("\n"
 	   "%s supports the following module arguments:\n"
 	   "\n"
-	   "debug         - verbose logging (ignored for now)\n"
+	   "debug         - log more to syslog, to aid debugging\n"
 	   "config=<file> - override the default config with file\n"
 	   "keepcaps      - workaround for apps that setuid without this\n"
 	   "autoauth      - pam_cap.so to always succeed for the 'auth' phase\n"
