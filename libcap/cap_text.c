@@ -190,7 +190,14 @@ cap_t cap_from_text(const char *str)
 	    for (;;) {
 		if (namcmp(str, "all")) {
 		    str += 3;
-		    forceall(list, ~0, cap_blks);
+		    __u32 all[__CAP_BLKS];
+		    unsigned blk;
+
+		    memset(all, 0, sizeof(all));
+		    forceall(all, ~0, cap_blks);
+		    for (blk = 0; blk < cap_blks; blk++) {
+			list[blk] |= all[blk];
+		    }
 		} else {
 		    n = lookupname(&str);
 		    if (n == -1)
