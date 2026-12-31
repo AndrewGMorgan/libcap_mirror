@@ -56,6 +56,11 @@ Unnamed capabilities can also be specified by number. This feature
 ensures that libcap can support capabilities that were not allocated
 at the time libcap was compiled. However, generally upgrading libcap
 will add names for recently allocated capabilities.
+Numbers follow the C conventions: a
+.RB ` 0x '
+prefix indicates a hexadecimal number, and any other number with a leading
+.RB ` 0 '
+is octal.
 .PP
 The
 .RB ` = '
