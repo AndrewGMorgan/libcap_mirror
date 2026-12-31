@@ -88,6 +88,7 @@ typedef struct {
     psx_mutex_t state_mu;
     psx_tracker_state_t state;
     int initialized;
+    int registered;    /* atexit cleanup handler already registered */
     int incomplete;
     int psx_sig;
     int force_failure; /* leave this as zero to avoid forcing a crash */

@@ -187,8 +187,6 @@ static void _psx_cleanup(void);
  */
 static void psx_syscall_start(void)
 {
-    static int registered;
-
     psx_tracker.initialized = 1;
     /*
      * All sorts of things are assumed by Linux and glibc and/or musl
@@ -226,8 +224,8 @@ static void psx_syscall_start(void)
      * thread may have held the lock libc has for it, and nothing
      * releases that lock in the child.
      */
-    if (!registered) {
-	registered = 1;
+    if (!psx_tracker.registered) {
+	psx_tracker.registered = 1;
 	atexit(_psx_cleanup);
     }
 }
