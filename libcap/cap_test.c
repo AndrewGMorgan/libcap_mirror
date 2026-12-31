@@ -535,6 +535,35 @@ static int test_set_mode(void)
     return retval;
 }
 
+/*
+ * "all" adds to the unnamed capabilities listed with it, whatever the
+ * order.
+ */
+static int test_all_in_list(void)
+{
+    static const char * const text[] = { "all,63=p", "63,all=p", NULL };
+    int i, retval = 0;
+
+    for (i = 0; text[i] != NULL; i++) {
+	cap_flag_value_t named = CAP_CLEAR, unnamed = CAP_CLEAR;
+	cap_t c = cap_from_text(text[i]);
+
+	if (c == NULL) {
+	    printf("cap_from_text(%s) failed\n", text[i]);
+	    retval = -1;
+	    continue;
+	}
+	if (cap_get_flag(c, CAP_CHOWN, CAP_PERMITTED, &named) ||
+	    cap_get_flag(c, 63, CAP_PERMITTED, &unnamed) ||
+	    named != CAP_SET || unnamed != CAP_SET) {
+	    printf("cap_from_text(%s) lost a listed capability\n", text[i]);
+	    retval = -1;
+	}
+	cap_free(c);
+    }
+    return retval;
+}
+
 static int test_iab_text(void)
 {
     static const char * const bad[] = {
@@ -582,6 +611,9 @@ int main(int argc, char **argv) {
     printf("test_set_mode: being called\n");
     fflush(stdout);
     result = test_set_mode() | result;
+    printf("test_all_in_list: being called\n");
+    fflush(stdout);
+    result = test_all_in_list() | result;
     printf("test_iab_text: being called\n");
     fflush(stdout);
     result = test_iab_text() | result;
