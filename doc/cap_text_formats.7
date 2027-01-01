@@ -80,6 +80,7 @@ and no list of capabilities is provided, the action-list is assumed to
 refer to `all' capabilities.  For example, the following three
 clauses are equivalent to each other (and indicate a completely empty
 capability set): "all="; "="; "cap_chown,<every-other-capability>=".
+Text without any clauses, such as the empty string, is not valid.
 .PP
 The operators, `+' and `\-' both require an explicit preceding
 capability list and one or more explicit trailing flags.  The `+'

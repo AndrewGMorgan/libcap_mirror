@@ -123,7 +123,7 @@ pass_capsh --uid=1 --current -- -c "./tcapsh --keep=1 --caps=\"cap_net_raw,cap_n
 pass_capsh --uid=1 --current -- -c "./tcapsh --caps=\"cap_net_raw,cap_net_bind_service=ip cap_setuid=p\" --current --cap-uid=2 --current --caps=\"cap_net_raw,cap_net_bind_service=pie\" --current"
 
 # This fails, on 2.6.24, but shouldn't
-pass_capsh --uid=1 -- -c "./tcapsh --keep=1 --caps=\"cap_net_raw,cap_net_bind_service=ip\" --uid=1 --forkfor=10 --caps= --current --killit=9 --current"
+pass_capsh --uid=1 -- -c "./tcapsh --keep=1 --caps=\"cap_net_raw,cap_net_bind_service=ip\" --uid=1 --forkfor=10 --caps== --current --killit=9 --current"
 
 # only continue with these if --secbits is supported
 ./capsh --secbits=0x2f > /dev/null 2>&1
@@ -219,7 +219,7 @@ if ./capsh --has-ambient ; then
     secbits="0xef --noamb"
 fi
 pass_capsh --keep=1 --uid=$nouid --caps=cap_setpcap=ep \
-	   --drop=all --secbits=$secbits --caps= --print
+	   --drop=all --secbits=$secbits --caps== --print
 
 # Verify we can chroot
 pass_capsh --chroot=$(/bin/pwd)

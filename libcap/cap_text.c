@@ -137,7 +137,7 @@ static int lookupname(char const **strp)
 cap_t cap_from_text(const char *str)
 {
     cap_t res;
-    int n;
+    int n, clauses = 0;
     unsigned cap_blks;
 
     if (str == NULL) {
@@ -178,6 +178,10 @@ cap_t cap_from_text(const char *str)
 	while (isspace((unsigned char)*str))
 	    str++;
 	if (!*str) {
+	    if (!clauses) {
+		_cap_debug("at least one clause is required");
+		goto bad;
+	    }
 	    _cap_debugcap("e = ", *res, CAP_EFFECTIVE);
 	    _cap_debugcap("i = ", *res, CAP_INHERITABLE);
 	    _cap_debugcap("p = ", *res, CAP_PERMITTED);
@@ -289,6 +293,7 @@ cap_t cap_from_text(const char *str)
 		    goto bad;
 	    }
 	} while (*str && !isspace((unsigned char)*str));
+	clauses = 1;
 	_cap_debug("next clause");
     }
 

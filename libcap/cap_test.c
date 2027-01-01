@@ -564,6 +564,36 @@ static int test_all_in_list(void)
     return retval;
 }
 
+/*
+ * The text needs at least one clause. The empty set is "=".
+ */
+static int test_empty_text(void)
+{
+    static const char * const bad[] = { "", " ", " \t\n", NULL };
+    static const char * const good[] = { "=", " = ", "all=", NULL };
+    int i, retval = 0;
+
+    for (i = 0; bad[i] != NULL; i++) {
+	cap_t c;
+	errno = 0;
+	c = cap_from_text(bad[i]);
+	if (c != NULL || errno != EINVAL) {
+	    printf("cap_from_text(\"%s\") should fail with EINVAL\n", bad[i]);
+	    cap_free(c);
+	    retval = -1;
+	}
+    }
+    for (i = 0; good[i] != NULL; i++) {
+	cap_t c = cap_from_text(good[i]);
+	if (c == NULL) {
+	    printf("cap_from_text(\"%s\") failed\n", good[i]);
+	    retval = -1;
+	}
+	cap_free(c);
+    }
+    return retval;
+}
+
 static int test_iab_text(void)
 {
     static const char * const bad[] = {
@@ -614,6 +644,9 @@ int main(int argc, char **argv) {
     printf("test_all_in_list: being called\n");
     fflush(stdout);
     result = test_all_in_list() | result;
+    printf("test_empty_text: being called\n");
+    fflush(stdout);
+    result = test_empty_text() | result;
     printf("test_iab_text: being called\n");
     fflush(stdout);
     result = test_iab_text() | result;
