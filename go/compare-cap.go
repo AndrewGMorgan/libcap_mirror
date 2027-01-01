@@ -5,7 +5,6 @@ package main
 import (
 	"log"
 	"os"
-	"strings"
 	"syscall"
 	"unsafe"
 
@@ -227,11 +226,6 @@ func compareText() {
 	for _, first := range seqs {
 		for _, second := range seqs {
 			text := first + " " + second
-			if strings.TrimSpace(text) == "" {
-				// libcap considers this to be the empty
-				// set, the cap package rejects it.
-				continue
-			}
 			want, ok := textToC(text)
 			c, err := cap.FromText(text)
 			if ok != (err == nil) {

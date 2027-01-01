@@ -258,8 +258,7 @@ var ErrBadText = errors.New("bad text")
 //    "cap_chown=-p"   "all="   "cap_setuid=pie-pie"   "="
 //
 // Note: FromText() is tested at release time to match the import
-// ability of the libcap:cap_from_text() function. The one exception is
-// that text with no sequences in it is rejected with ErrBadText.
+// ability of the libcap:cap_from_text() function.
 func FromText(text string) (*Set, error) {
 	c := NewSet()
 	scanner := bufio.NewScanner(strings.NewReader(text))
