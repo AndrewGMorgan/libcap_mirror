@@ -648,8 +648,11 @@ int main(int argc, char *argv[], char *envp[])
 	    raised_for_setpcap = will_need_setpcap(strict);
 	    all = cap_from_text(argv[i]+7);
 	    if (all == NULL) {
-		fprintf(stderr, "unable to interpret [%s]\n", argv[i]);
-		exit(1);
+		if (strict || strlen(argv[i]+7) != 0) {
+		    fprintf(stderr, "unable to interpret [%s]\n", argv[i]);
+		    exit(1);
+		}
+		all = cap_init();
 	    }
 	    if (raised_for_setpcap != NULL) {
 		/*

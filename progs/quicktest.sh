@@ -221,6 +221,9 @@ fi
 pass_capsh --keep=1 --uid=$nouid --caps=cap_setpcap=ep \
 	   --drop=all --secbits=$secbits --caps== --print
 
+pass_capsh --caps= --current
+fail_capsh --strict --caps= --current
+
 # Verify we can chroot
 pass_capsh --chroot=$(/bin/pwd)
 pass_capsh -- -c "./tcapsh-static --chroot=$(/bin/pwd) =="
