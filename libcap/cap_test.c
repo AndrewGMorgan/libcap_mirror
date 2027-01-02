@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
 
 #include "libcap.h"
 
@@ -140,7 +142,7 @@ static int test_alloc(void)
 {
     int retval = 0;
     cap_t c;
-    cap_iab_t iab;
+    cap_iab_t iab, same;
     cap_launch_t launcher;
     char *old_root;
 
@@ -170,7 +172,22 @@ static int test_alloc(void)
 	goto drop_iab;
     }
 
-    cap_launcher_set_chroot(launcher, "/tmp");
+    if (cap_launcher_set_chroot(launcher, "/tmp") != 0 ||
+	cap_launcher_set_chroot(launcher, "/var") != 0 ||
+	cap_launcher_set_chroot(launcher, NULL) != 0 ||
+	cap_launcher_set_chroot(launcher, "/tmp") != 0) {
+	printf("failed to update/clear launcher chroot\n");
+	fflush(stdout);
+	retval = -1;
+	goto drop_launcher;
+    }
+    errno = 0;
+    if (cap_launcher_set_iab(launcher, (cap_iab_t) c) != NULL || errno != EINVAL) {
+	printf("launcher accepted invalid cap_iab_t\n");
+	fflush(stdout);
+	retval = -1;
+	goto drop_launcher;
+    }
     if (cap_launcher_set_iab(launcher, iab) != NULL) {
 	printf("unable to replace iab in launcher\n");
 	fflush(stdout);
@@ -181,6 +198,14 @@ static int test_alloc(void)
     iab = cap_launcher_set_iab(launcher, cap_iab_init());
     if (iab == NULL) {
 	printf("unable to recover iab in launcher\n");
+	fflush(stdout);
+	retval = -1;
+	goto drop_launcher;
+    }
+    same = cap_launcher_set_iab(launcher, NULL);
+    if (same == NULL || cap_launcher_set_iab(launcher, same) != NULL ||
+	cap_launcher_set_iab(launcher, same) != NULL) {
+	printf("same iab was returned while still owned by launcher\n");
 	fflush(stdout);
 	retval = -1;
 	goto drop_launcher;
@@ -200,6 +225,56 @@ static int test_alloc(void)
     if (retval) {
 	goto drop_launcher;
     }
+    {
+	gid_t *groups = malloc(2 * sizeof(gid_t));
+
+	if (groups == NULL) {
+	    perror("failed to allocate groups");
+	    fflush(stderr);
+	    retval = -1;
+	    goto drop_launcher;
+	}
+	groups[0] = 123;
+	groups[1] = 456;
+	if (cap_launcher_setgroups(launcher, 123, 2, groups) != 0) {
+	    perror("failed to set launcher groups");
+	    fflush(stderr);
+	    free(groups);
+	    retval = -1;
+	    goto drop_launcher;
+	}
+	free(groups);
+	if (launcher->ngroups != 2 || launcher->groups[0] != 123 ||
+	    launcher->groups[1] != 456 || launcher->groups == groups) {
+	    printf("launcher did not copy groups\n");
+	    fflush(stdout);
+	    retval = -1;
+	    goto drop_launcher;
+	}
+	errno = 0;
+	if (cap_launcher_setgroups(launcher, 0, -1, NULL) != -1 ||
+	    errno != EINVAL) {
+	    printf("launcher accepted negative ngroups\n");
+	    fflush(stdout);
+	    retval = -1;
+	    goto drop_launcher;
+	}
+	errno = 0;
+	if (cap_launcher_setgroups(launcher, 0, 1, NULL) != -1 ||
+	    errno != EINVAL) {
+	    printf("launcher accepted NULL groups\n");
+	    fflush(stdout);
+	    retval = -1;
+	    goto drop_launcher;
+	}
+	if (cap_launcher_setgroups(launcher, 0, 0, NULL) != 0 ||
+	    launcher->groups != NULL || launcher->ngroups != 0) {
+	    printf("launcher failed to clear groups\n");
+	    fflush(stdout);
+	    retval = -1;
+	    goto drop_launcher;
+	}
+    }
     old_root = cap_proc_root("/proc");
     if (strcmp(old_root, "blah") != 0) {
 	printf("bad proc_root value [%s]\n", old_root);
@@ -213,6 +288,17 @@ static int test_alloc(void)
     }
     if (retval) {
 	goto drop_launcher;
+    }
+    old_root = cap_proc_root(NULL);
+    if (old_root == NULL || strcmp(old_root, "/proc") != 0) {
+	printf("bad queried proc_root [%s]\n", old_root ? old_root : "NULL");
+	fflush(stdout);
+	retval = -1;
+    }
+    if (cap_free(old_root)) {
+	perror("unable to free queried proc root");
+	fflush(stderr);
+	retval = -1;
     }
 
 drop_launcher:
@@ -254,6 +340,63 @@ drop_c:
     return retval;
 }
 
+static int test_copy_int(void)
+{
+    int retval = 0;
+    cap_t c, d;
+    char *ext;
+    ssize_t size;
+
+    /* NULL external set must fail closed, not dereference cap_ext. */
+    errno = 0;
+    if (cap_copy_int_check(NULL, 64) != NULL || errno != EINVAL) {
+	printf("cap_copy_int_check(NULL) should fail with EINVAL\n");
+	retval = -1;
+    }
+
+    c = cap_init();
+    if (c == NULL) {
+	perror("test_copy_int failed to allocate a set");
+	return -1;
+    }
+    size = cap_size(c);
+    ext = malloc(size);
+    if (ext == NULL || cap_copy_ext(ext, c, size) != size) {
+	printf("test_copy_int failed to export a set\n");
+	free(ext);
+	retval = -1;
+	goto drop_c;
+    }
+
+    /* A valid external set still round-trips. */
+    d = cap_copy_int_check(ext, size);
+    if (d == NULL || cap_compare(c, d)) {
+	printf("cap_copy_int_check(valid) should round-trip\n");
+	retval = -1;
+    }
+    if (d != NULL && cap_free(d)) {
+	perror("test_copy_int failed to free imported set");
+	retval = -1;
+    }
+
+    /* Byte 4 is length_of_capset, after the 4-byte magic.  An
+     * oversized value must be rejected, not silently truncated. */
+    ext[4] = (char) 0xff;
+    errno = 0;
+    if (cap_copy_int(ext) != NULL || errno != EINVAL) {
+	printf("cap_copy_int(oversized) should fail with EINVAL\n");
+	retval = -1;
+    }
+
+    free(ext);
+drop_c:
+    if (cap_free(c)) {
+	perror("test_copy_int failed to free set");
+	retval = -1;
+    }
+    return retval;
+}
+
 static int test_prctl(void)
 {
     int ret, retval=0;
@@ -265,6 +408,220 @@ static int test_prctl(void)
     } else if (errno != EINVAL) {
 	perror("cap_get_bound(-1) errno != EINVAL");
 	retval = -1;
+    }
+    return retval;
+}
+
+static int test_cap_from_name(void)
+{
+    cap_value_t v = -1;
+    int retval = 0;
+    static const char * const bad[] = {
+	"cap_sys_admin=ep", "cap_sys_admin ", "21garbage", "0x15junk",
+	"cap_sys_admin,cap_chown", "cap_nope", "", NULL
+    };
+    int i;
+
+    if (cap_from_name("cap_sys_admin", &v) != 0 || v != CAP_SYS_ADMIN) {
+	printf("cap_from_name(cap_sys_admin) failed\n");
+	retval = -1;
+    }
+    if (cap_from_name("21", &v) != 0 || v != CAP_SYS_ADMIN) {
+	printf("cap_from_name(21) failed\n");
+	retval = -1;
+    }
+    for (i = 0; bad[i] != NULL; i++) {
+	errno = 0;
+	if (cap_from_name(bad[i], &v) != -1 || errno != EINVAL) {
+	    printf("cap_from_name(%s) should fail with EINVAL\n", bad[i]);
+	    retval = -1;
+	}
+    }
+    errno = 0;
+    if (cap_from_name(NULL, &v) != -1 || errno != EINVAL) {
+	printf("cap_from_name(NULL) should fail with EINVAL\n");
+	retval = -1;
+    }
+    return retval;
+}
+
+/*
+ * test_set_mode uses system calls that change nothing. The one to drop
+ * the bad_bound value fails, as does the one to set no_new_privs if
+ * bad_nnp is set, and the bad_capset'th call to capset.
+ */
+static long int bad_bound;
+static int drops, nnps, capsets, bad_nnp, bad_capset;
+
+static long int fake_syscall3(long int syscall_nr,
+			      long int arg1, long int arg2, long int arg3)
+{
+    if (syscall_nr == SYS_capset && ++capsets == bad_capset) {
+	errno = EACCES;
+	return -1;
+    }
+    if (syscall_nr == SYS_prctl && arg1 == PR_CAPBSET_DROP) {
+	drops++;
+	if (arg2 == bad_bound) {
+	    errno = EPERM;
+	    return -1;
+	}
+    }
+    return 0;
+}
+
+/*
+ * This one is only expected to set no_new_privs and, if the test was
+ * started with some raised, to clear the ambient capabilities.
+ */
+static long int fake_syscall6(long int syscall_nr,
+			      long int arg1, long int arg2, long int arg3,
+			      long int arg4, long int arg5, long int arg6)
+{
+    if (syscall_nr == SYS_prctl && arg1 == PR_CAP_AMBIENT
+	&& arg2 == PR_CAP_AMBIENT_CLEAR_ALL) {
+	return 0;
+    }
+    if (syscall_nr != SYS_prctl || arg1 != PR_SET_NO_NEW_PRIVS) {
+	printf("test_set_mode: unexpected 6 argument system call: %ld(%ld, ...)\n",
+	       syscall_nr, arg1);
+	fflush(stdout);
+	exit(1);
+    }
+    nnps++;
+    if (bad_nnp) {
+	errno = EINVAL;
+	return -1;
+    }
+    return 0;
+}
+
+static int test_set_mode(void)
+{
+    static const struct {
+	int bad_bound, bad_nnp, bad_capset, want, want_errno;
+    } vs[] = {
+	{ -1, 0, 0, 0, 0 },
+	{ 0, 0, 0, -1, EPERM },
+	{ CAP_SETPCAP, 0, 0, -1, EPERM },
+	{ -1, 1, 0, -1, EINVAL },
+	{ -1, 0, 2, -1, EACCES },
+    };
+    const int overrode = _libcap_overrode_syscalls;
+    int i, retval = 0;
+
+    _libcap_overrode_syscalls = 1;
+    cap_set_syscall(fake_syscall3, fake_syscall6);
+    for (i = 0; i < sizeof(vs)/sizeof(*vs); i++) {
+	bad_bound = vs[i].bad_bound;
+	bad_nnp = vs[i].bad_nnp;
+	bad_capset = vs[i].bad_capset;
+	drops = nnps = capsets = 0;
+	errno = 0;
+	int ret = cap_set_mode(CAP_MODE_NOPRIV);
+	if (ret != vs[i].want || (ret && errno != vs[i].want_errno)) {
+	    printf("test_set_mode[%d]: got=%d (errno=%d), want=%d (errno=%d)\n",
+		   i, ret, errno, vs[i].want, vs[i].want_errno);
+	    retval = -1;
+	}
+	if (drops != cap_max_bits() || nnps != 1 || capsets != 2) {
+	    printf("test_set_mode[%d]: got drops=%d nnps=%d capsets=%d, want %d, 1 and 2\n",
+		   i, drops, nnps, capsets, cap_max_bits());
+	    retval = -1;
+	}
+    }
+    cap_set_syscall(NULL, NULL);
+    _libcap_overrode_syscalls = overrode;
+    return retval;
+}
+
+/*
+ * "all" adds to the unnamed capabilities listed with it, whatever the
+ * order.
+ */
+static int test_all_in_list(void)
+{
+    static const char * const text[] = { "all,63=p", "63,all=p", NULL };
+    int i, retval = 0;
+
+    for (i = 0; text[i] != NULL; i++) {
+	cap_flag_value_t named = CAP_CLEAR, unnamed = CAP_CLEAR;
+	cap_t c = cap_from_text(text[i]);
+
+	if (c == NULL) {
+	    printf("cap_from_text(%s) failed\n", text[i]);
+	    retval = -1;
+	    continue;
+	}
+	if (cap_get_flag(c, CAP_CHOWN, CAP_PERMITTED, &named) ||
+	    cap_get_flag(c, 63, CAP_PERMITTED, &unnamed) ||
+	    named != CAP_SET || unnamed != CAP_SET) {
+	    printf("cap_from_text(%s) lost a listed capability\n", text[i]);
+	    retval = -1;
+	}
+	cap_free(c);
+    }
+    return retval;
+}
+
+/*
+ * The text needs at least one clause. The empty set is "=".
+ */
+static int test_empty_text(void)
+{
+    static const char * const bad[] = { "", " ", " \t\n", NULL };
+    static const char * const good[] = { "=", " = ", "all=", NULL };
+    int i, retval = 0;
+
+    for (i = 0; bad[i] != NULL; i++) {
+	cap_t c;
+	errno = 0;
+	c = cap_from_text(bad[i]);
+	if (c != NULL || errno != EINVAL) {
+	    printf("cap_from_text(\"%s\") should fail with EINVAL\n", bad[i]);
+	    cap_free(c);
+	    retval = -1;
+	}
+    }
+    for (i = 0; good[i] != NULL; i++) {
+	cap_t c = cap_from_text(good[i]);
+	if (c == NULL) {
+	    printf("cap_from_text(\"%s\") failed\n", good[i]);
+	    retval = -1;
+	}
+	cap_free(c);
+    }
+    return retval;
+}
+
+static int test_iab_text(void)
+{
+    static const char * const bad[] = {
+       "!", "^", "%", "cap_chown,!", "cap_chown,", ",", NULL
+    };
+    static const char * const good[] = {
+       "", "cap_chown", "!cap_chown", "^cap_chown,!%cap_setuid", NULL
+    };
+    int i, retval = 0;
+
+    for (i = 0; bad[i] != NULL; i++) {
+       cap_iab_t iab;
+       errno = 0;
+       iab = cap_iab_from_text(bad[i]);
+       if (iab != NULL || errno != EINVAL) {
+           printf("cap_iab_from_text(\"%s\") should fail with EINVAL\n",
+                  bad[i]);
+           cap_free(iab);
+           retval = -1;
+       }
+    }
+    for (i = 0; good[i] != NULL; i++) {
+       cap_iab_t iab = cap_iab_from_text(good[i]);
+       if (iab == NULL) {
+           printf("cap_iab_from_text(\"%s\") failed\n", good[i]);
+           retval = -1;
+       }
+       cap_free(iab);
     }
     return retval;
 }
@@ -281,12 +638,30 @@ int main(int argc, char **argv) {
     printf("test_short_bits: being called\n");
     fflush(stdout);
     result = test_short_bits() | result;
+    printf("test_set_mode: being called\n");
+    fflush(stdout);
+    result = test_set_mode() | result;
+    printf("test_all_in_list: being called\n");
+    fflush(stdout);
+    result = test_all_in_list() | result;
+    printf("test_empty_text: being called\n");
+    fflush(stdout);
+    result = test_empty_text() | result;
+    printf("test_iab_text: being called\n");
+    fflush(stdout);
+    result = test_iab_text() | result;
     printf("test_alloc: being called\n");
     fflush(stdout);
     result = test_alloc() | result;
+    printf("test_copy_int: being called\n");
+    fflush(stdout);
+    result = test_copy_int() | result;
     printf("test_prctl: being called\n");
     fflush(stdout);
     result = test_prctl() | result;
+    printf("test_cap_from_name: being called\n");
+    fflush(stdout);
+    result = test_cap_from_name() | result;
     printf("tested\n");
     fflush(stdout);
 

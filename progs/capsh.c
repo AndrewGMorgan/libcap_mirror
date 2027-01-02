@@ -52,7 +52,7 @@ static unsigned long nonneg_uint(const char *text, const char *prefix, int *ok)
 	goto fail;
     }
     value = strtoul(text, &remains, 0);
-    if (*remains) {
+    if (*remains || value != (unsigned) value) {
 	goto fail;
     }
     if (ok != NULL) {
@@ -68,6 +68,32 @@ fail:
     }
     *ok = 0;
     return 0;
+}
+
+/*
+ * Like nonneg_uint(), but for the 64-bit hexadecimal values that --decode
+ * takes. It rejects the same things: an empty or negative value, and
+ * trailing characters. It also rejects overflow, which strtoull() reports
+ * through errno.
+ */
+static unsigned long long hex_ull(const char *text, const char *prefix)
+{
+    char *remains;
+    unsigned long long value;
+
+    if (!*text || *text == '-') {
+	goto fail;
+    }
+    errno = 0;
+    value = strtoull(text, &remains, 16);
+    if (*remains || errno != 0) {
+	goto fail;
+    }
+    return value;
+
+fail:
+    fprintf(stderr, "%s: want hex value, got \"%s\"\n", prefix, text);
+    exit(1);
 }
 
 static char *binary(unsigned long value)
@@ -167,7 +193,7 @@ static void arg_print(void)
     display_current_iab();
 
     set = cap_get_secbits();
-    if (set >= 0) {
+    if (~set != 0) {
 	const char *b = binary(set);  /* verilog convention for binary string */
 	printf("Securebits: 0%lo/0x%lx/%u'b%s (no-new-privs=%d)\n", set, set,
 	       (unsigned) strlen(b), b,
@@ -469,6 +495,8 @@ static void describe(cap_value_t cap) {
     }
 }
 
+extern char **environ;
+
 __attribute__ ((noreturn))
 static void do_launch(char *args[], char *envp[])
 {
@@ -540,7 +568,7 @@ int main(int argc, char *argv[], char *envp[])
 			argv[i] + 10);
 		exit(1);
 	    }
-	    if (cap_get_bound(cap) > 0) {
+	    if (cap_get_bound(cap) != 0) {
 		fprintf(stderr, "cap[%s] raised in bounding vector\n",
 			argv[i]+10);
 		exit(1);
@@ -620,8 +648,11 @@ int main(int argc, char *argv[], char *envp[])
 	    raised_for_setpcap = will_need_setpcap(strict);
 	    all = cap_from_text(argv[i]+7);
 	    if (all == NULL) {
-		fprintf(stderr, "unable to interpret [%s]\n", argv[i]);
-		exit(1);
+		if (strict || strlen(argv[i]+7) != 0) {
+		    fprintf(stderr, "unable to interpret [%s]\n", argv[i]);
+		    exit(1);
+		}
+		all = cap_init();
 	    }
 	    if (raised_for_setpcap != NULL) {
 		/*
@@ -777,6 +808,7 @@ int main(int argc, char *argv[], char *envp[])
 	    child = fork();
 	    if (child < 0) {
 		perror("unable to fork()");
+		exit(1);
 	    } else if (!child) {
 		sleep(value);
 		exit(0);
@@ -788,7 +820,7 @@ int main(int argc, char *argv[], char *envp[])
 
 	    value = nonneg_uint(argv[i]+9, "invalid --killit signo value",
 				NULL);
-	    if (!child) {
+	    if (child <= 0) {
 		fprintf(stderr, "no forked process to kill\n");
 		exit(1);
 	    }
@@ -869,7 +901,7 @@ int main(int argc, char *argv[], char *envp[])
 	      fprintf(stderr, "Too many groups specified (%d)\n", g_count);
 	      exit(1);
 	    }
-	    if (!isdigit(*ptr)) {
+	    if (!isdigit((unsigned char)*ptr)) {
 	      struct group *g, grp;
 	      if (getgrnam_r(ptr, &grp, buf, length, &g) || NULL == g) {
 		fprintf(stderr, "Failed to identify gid for group [%s]\n", ptr);
@@ -877,7 +909,8 @@ int main(int argc, char *argv[], char *envp[])
 	      }
 	      group_list[g_count] = g->gr_gid;
 	    } else {
-	      group_list[g_count] = strtoul(ptr, NULL, 0);
+	      group_list[g_count] = nonneg_uint(
+		  ptr, "invalid --groups value", NULL);
 	    }
 	  }
 	  free(buf);
@@ -936,7 +969,7 @@ int main(int argc, char *argv[], char *envp[])
 
 	    /* Note, if capabilities become longer than 64-bits we'll need
 	       to fixup the following code.. */
-	    value = strtoull(argv[i]+9, NULL, 16);
+	    value = hex_ull(argv[i]+9, "invalid --decode value");
 	    printf("0x%016llx=", value);
 
 	    for (cap=0; (cap < 64) && (value >> cap); ++cap) {
@@ -983,9 +1016,9 @@ int main(int argc, char *argv[], char *envp[])
 	    argv[argc] = NULL;
 	    /* Two ways to chain load - use cap_launch() or execve() */
 	    if (launch) {
-		do_launch(argv+i, envp);
+		do_launch(argv+i, environ);
 	    }
-	    execve(argv[i], argv+i, envp);
+	    execve(argv[i], argv+i, environ);
 	    fprintf(stderr, "execve '%s' failed!\n", argv[i]);
 	    free(argv[i]);
 	    exit(1);
@@ -1039,7 +1072,7 @@ int main(int argc, char *argv[], char *envp[])
 			argv[i] + 8);
 		exit(1);
 	    }
-	    if (!cap_get_ambient(cap)) {
+	    if (cap_get_ambient(cap) <= 0) {
 		fprintf(stderr, "cap[%s] not in ambient vector\n", argv[i]+8);
 		exit(1);
 	    }
@@ -1050,7 +1083,7 @@ int main(int argc, char *argv[], char *envp[])
 			argv[i] + 8);
 		exit(1);
 	    }
-	    if (!cap_get_bound(cap)) {
+	    if (cap_get_bound(cap) <= 0) {
 		fprintf(stderr, "cap[%s] not in bounding vector\n", argv[i]+8);
 		exit(1);
 	    }

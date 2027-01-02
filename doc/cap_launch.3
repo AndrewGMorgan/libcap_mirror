@@ -1,4 +1,4 @@
-.TH CAP_LAUNCH 3 "2021-08-01" "" "Linux Programmer's Manual"
+.TH CAP_LAUNCH 3 "2026-12-29" "" "Linux Programmer's Manual"
 .SH NAME
 cap_new_launcher, cap_func_launcher, cap_launcher_callback, \
 cap_launcher_set_mode, cap_launcher_set_iab, cap_launcher_set_chroot, \
@@ -130,15 +130,21 @@ the launcher. Calling this function with an IAB value of NULL will
 configure the launcher to not set an IAB value (the default).  See
 \fBcap_iab\fP(3) for details on the IAB set. Note, the launcher is
 associated directly with the supplied \fIiab\fP value, and does not
-make a copy of it. This iab value is locked to the laucher and cannot
+make a copy of it. This iab value is locked to the launcher and cannot
 be modified while associated with the launcher. Set with NULL to
 regain control over the memory associated with that IAB value,
-otherwise the IAB value will be \fBcap_free\fI()\fP'd when the
-launcher is.
+otherwise the IAB value will be
+.BR cap_free ()'d
+when the launcher is. Attempting to set the exact same value twice
+will generate a \fBNULL\fP return value but leave the registered value
+unchanged by the second call. It should be considered an error to do
+this since after the first call the launcher owns the IAB value.
 .sp
 .BR cap_launcher_set_chroot ()
 This function causes the launched program executable to be invoked
-inside a chroot \fIroot\fP directory.
+inside a chroot \fIroot\fP directory. A NULL \fIroot\fP clears any
+previous setting. On failure, -1 is returned and the previous setting
+is left unchanged.
 .sp
 .BR cap_launcher_setuid ()
 This function causes the launched program executable to be invoked
@@ -146,7 +152,9 @@ with the specified user identifier (\fIuid_t\fP).
 .sp
 .BR cap_launcher_setgroups ()
 This function causes the launched program executable to be invoked
-with the specified primary and supplementary group IDs.
+with the specified primary and supplementary group IDs. The
+\fIgroups\fP array is copied by this function and need not remain
+valid after the call.
 .sp
 .PP
 Note, if any of the launcher enhancements made by the above functions

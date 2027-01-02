@@ -45,7 +45,7 @@ static unsigned long pos_uint(const char *text, const char *prefix, int *ok)
 	goto fail;
     }
     value = strtoul(text, &remains, 0);
-    if (*remains || value == 0) {
+    if (*remains || value == 0 || value != (uid_t) value) {
 	goto fail;
     }
     if (ok != NULL) {
@@ -172,7 +172,7 @@ int main(int argc, char **argv)
 
 	    int non_space = 0, j;
 	    for (j = 0; text[j]; j++) {
-		if (!isspace(text[j])) {
+		if (!isspace((unsigned char)text[j])) {
 		    non_space = 1;
 		    break;
 		}
@@ -209,38 +209,50 @@ int main(int argc, char **argv)
 	 */
 	if (verify) {
 	    cap_t cap_on_file;
-	    int cmp;
+	    int cmp, has_file_cap = 0;
 
-	    if (cap_d == NULL) {
-		cap_d = cap_init();
-		if (cap_d == NULL) {
-		    perror("unable to obtain empty capability");
-		    exit(1);
-		}
-	    }
-
+	    errno = 0;
 	    cap_on_file = cap_get_file(*++arg);
 	    if (cap_on_file == NULL) {
-		cap_on_file = cap_init();
-		if (cap_on_file == NULL) {
-		    perror("unable to use missing capability");
+		if (errno != ENODATA && errno != ENOTSUP) {
+		    fprintf(stderr,
+			    "Failed to get capabilities of file '%s' (%s)\n",
+			    *arg, strerror(errno));
 		    exit(1);
 		}
+	    } else {
+		has_file_cap = 1;
 	    }
 
-	    cmp = cap_compare(cap_on_file, cap_d);
-	    f_rootid = cap_get_nsowner(cap_on_file);
-	    cap_free(cap_on_file);
-
+	    if (cap_d == NULL && cap_on_file == NULL) {
+		cmp = 0;
+		f_rootid = 0;
+	    } else if (cap_d != NULL && cap_on_file != NULL) {
+		cmp = cap_compare(cap_on_file, cap_d);
+		f_rootid = cap_get_nsowner(cap_on_file);
+	    } else {
+		cmp = ~0;
+		f_rootid = 0;
+	    }
+	    if (has_file_cap) {
+		cap_free(cap_on_file);
+	    }
 	    if (cmp != 0 || rootid != f_rootid) {
 		if (!quiet) {
 		    if (rootid != f_rootid) {
 			printf("nsowner[got=%d, want=%d],", f_rootid, rootid);
 		    }
-		    printf("%s differs in [%s%s%s]\n", *arg,
-			   CAP_DIFFERS(cmp, CAP_PERMITTED) ? "p" : "",
-			   CAP_DIFFERS(cmp, CAP_INHERITABLE) ? "i" : "",
-			   CAP_DIFFERS(cmp, CAP_EFFECTIVE) ? "e" : "");
+		    if (cap_d == NULL) {
+			printf("%s has a file capability, but -r expected\n",
+			       *arg);
+		    } else if (!has_file_cap) {
+			printf("%s has no file capabilities set\n", *arg);
+		    } else {
+			printf("%s differs in [%s%s%s]\n", *arg,
+			       CAP_DIFFERS(cmp, CAP_PERMITTED) ? "p" : "",
+			       CAP_DIFFERS(cmp, CAP_INHERITABLE) ? "i" : "",
+			       CAP_DIFFERS(cmp, CAP_EFFECTIVE) ? "e" : "");
+		    }
 		}
 		exit(1);
 	    }

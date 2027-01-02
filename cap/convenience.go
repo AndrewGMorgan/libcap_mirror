@@ -83,6 +83,9 @@ const (
 // declared ModeUncertain.
 func GetMode() Mode {
 	b := GetSecbits()
+	if ^b == 0 {
+		return ModeUncertain
+	}
 	if b == 0 {
 		return ModeHybrid
 	}
@@ -131,11 +134,13 @@ func GetMode() Mode {
 // unrecognized libcap security mode.
 var ErrBadMode = errors.New("unsupported mode")
 
-func (sc *syscaller) setMode(m Mode) error {
+func (sc *syscaller) setMode(m Mode) (err error) {
 	w := GetProc()
 	defer func() {
 		w.ClearFlag(Effective)
-		sc.setProc(w)
+		if err2 := sc.setProc(w); err == nil {
+			err = err2
+		}
 	}()
 
 	if err := w.SetFlag(Effective, true, SETPCAP); err != nil {
@@ -170,14 +175,20 @@ func (sc *syscaller) setMode(m Mode) error {
 		return nil
 	}
 
-	for c := Value(0); sc.dropBound(c) == nil; c++ {
+	// Try every step, but remember the first failure.
+	for c := Value(0); c < MaxBits(); c++ {
+		if err2 := sc.dropBound(c); err == nil {
+			err = err2
+		}
 	}
 	w.ClearFlag(Permitted)
 
 	// For good measure.
-	sc.prctlwcall6(prSetNoNewPrivs, 1, 0, 0, 0, 0)
+	if _, err2 := sc.prctlwcall6(prSetNoNewPrivs, 1, 0, 0, 0, 0); err == nil {
+		err = err2
+	}
 
-	return nil
+	return err
 }
 
 // Set attempts to enter the specified mode. An attempt is made to
@@ -214,7 +225,16 @@ func (m Mode) String() string {
 	}
 }
 
+// validID reports whether id can be represented by a Linux uid_t or
+// gid_t. The all-ones value is reserved by the kernel as an invalid ID.
+func validID(id int) bool {
+	return id >= 0 && uint64(id) < uint64(^uint32(0))
+}
+
 func (sc *syscaller) setUID(uid int) error {
+	if !validID(uid) {
+		return syscall.EINVAL
+	}
 	w := GetProc()
 	defer func() {
 		w.ClearFlag(Effective)
@@ -234,7 +254,7 @@ func (sc *syscaller) setUID(uid int) error {
 		return err
 	}
 
-	if _, _, err := sc.w3(syscall.SYS_SETUID, uintptr(uid), 0, 0); err != 0 {
+	if _, _, err := sc.w3(sysSetUIDVariant, uintptr(uid), 0, 0); err != 0 {
 		return err
 	}
 	return nil
@@ -257,6 +277,14 @@ func SetUID(uid int) error {
 
 //go:uintptrescapes
 func (sc *syscaller) setGroups(gid int, suppl []int) error {
+	if !validID(gid) {
+		return syscall.EINVAL
+	}
+	for _, g := range suppl {
+		if !validID(g) {
+			return syscall.EINVAL
+		}
+	}
 	w := GetProc()
 	defer func() {
 		w.ClearFlag(Effective)
@@ -270,7 +298,7 @@ func (sc *syscaller) setGroups(gid int, suppl []int) error {
 		return err
 	}
 
-	if _, _, err := sc.w3(syscall.SYS_SETGID, uintptr(gid), 0, 0); err != 0 {
+	if _, _, err := sc.w3(sysSetGIDVariant, uintptr(gid), 0, 0); err != 0 {
 		return err
 	}
 	if len(suppl) == 0 {

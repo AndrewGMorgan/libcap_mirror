@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -158,14 +159,24 @@ func (attr *Launcher) SetMode(mode Mode) {
 // launched command. A nil value means the prevailing vectors of the
 // parent will be inherited. Note, a duplicate of the provided IAB
 // tuple is actually stored, so concurrent modification of the iab
-// value does not affect the launcher.
+// value does not affect the launcher. If iab is not nil, but is
+// invalid, then Launch() will fail.
 func (attr *Launcher) SetIAB(iab *IAB) {
 	if attr == nil {
 		return
 	}
 	attr.mu.Lock()
 	defer attr.mu.Unlock()
-	attr.iab, _ = iab.Dup()
+	if iab == nil {
+		attr.iab = nil
+		return
+	}
+	dup, err := iab.Dup()
+	if err != nil {
+		// Hold an invalid value, for Launch() to reject.
+		dup = &IAB{}
+	}
+	attr.iab = dup
 }
 
 // SetChroot specifies the chroot value to be used by the launched
@@ -229,6 +240,17 @@ var lName = []byte("cap-launcher\000")
 
 // <uapi/linux/prctl.h>
 const prSetName = 15
+
+// chrootDir returns the working directory to use for a launch into a
+// chroot. The child calls chdir() after chroot(), but only if it is
+// given a directory. Without one, or with a relative one, the launched
+// program's working directory would be outside of the chroot.
+func chrootDir(dir string) string {
+	if strings.HasPrefix(dir, "/") {
+		return dir
+	}
+	return "/" + dir
+}
 
 //go:uintptrescapes
 func launch(result chan<- lResult, attr *Launcher, data interface{}, quit chan<- struct{}) {
@@ -326,6 +348,9 @@ func launch(result chan<- lResult, attr *Launcher, data interface{}, quit chan<-
 		}
 	}
 	if attr.iab != nil {
+		if err = attr.iab.good(); err != nil {
+			goto abort
+		}
 		// Note, since .iab is a private copy we don't need to
 		// lock it around this call.
 		if err = singlesc.iabSetProc(attr.iab); err != nil {
@@ -334,6 +359,7 @@ func launch(result chan<- lResult, attr *Launcher, data interface{}, quit chan<-
 	}
 
 	if needChroot {
+		pa.Dir = chrootDir(pa.Dir)
 		c := GetProc()
 		if err = c.SetFlag(Effective, true, SYS_CHROOT); err != nil {
 			goto abort

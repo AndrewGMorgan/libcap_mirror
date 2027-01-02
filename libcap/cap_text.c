@@ -92,7 +92,7 @@ static int lookupname(char const **strp)
     } str;
 
     str.constp = *strp;
-    if (isdigit(*str.constp)) {
+    if (isdigit((unsigned char)*str.constp)) {
 	unsigned long n = strtoul(str.constp, &str.p, 0);
 	if (n >= __CAP_MAXBITS)
 	    return -1;
@@ -102,7 +102,7 @@ static int lookupname(char const **strp)
 	int c;
 	size_t len;
 
-	for (len=0; (c = str.constp[len]); ++len) {
+	for (len=0; (c = (unsigned char)str.constp[len]); ++len) {
 	    if (!(isalpha(c) || (c == '_'))) {
 		break;
 	    }
@@ -137,7 +137,7 @@ static int lookupname(char const **strp)
 cap_t cap_from_text(const char *str)
 {
     cap_t res;
-    int n;
+    int n, clauses = 0;
     unsigned cap_blks;
 
     if (str == NULL) {
@@ -178,6 +178,10 @@ cap_t cap_from_text(const char *str)
 	while (isspace((unsigned char)*str))
 	    str++;
 	if (!*str) {
+	    if (!clauses) {
+		_cap_debug("at least one clause is required");
+		goto bad;
+	    }
 	    _cap_debugcap("e = ", *res, CAP_EFFECTIVE);
 	    _cap_debugcap("i = ", *res, CAP_INHERITABLE);
 	    _cap_debugcap("p = ", *res, CAP_PERMITTED);
@@ -190,7 +194,14 @@ cap_t cap_from_text(const char *str)
 	    for (;;) {
 		if (namcmp(str, "all")) {
 		    str += 3;
-		    forceall(list, ~0, cap_blks);
+		    __u32 all[__CAP_BLKS];
+		    unsigned blk;
+
+		    memset(all, 0, sizeof(all));
+		    forceall(all, ~0, cap_blks);
+		    for (blk = 0; blk < cap_blks; blk++) {
+			list[blk] |= all[blk];
+		    }
 		} else {
 		    n = lookupname(&str);
 		    if (n == -1)
@@ -221,7 +232,7 @@ cap_t cap_from_text(const char *str)
 	/* cycle through list of actions */
 	do {
 	    _cap_debug("next char = '%c'", *str);
-	    if (*str && !isspace(*str)) {
+	    if (*str && !isspace((unsigned char)*str)) {
 		switch (*str++) {    /* Effective, Inheritable, Permitted */
 		case 'e':
 		    flags |= LIBCAP_EFF;
@@ -278,10 +289,11 @@ cap_t cap_from_text(const char *str)
 		}
 		flags = 0;                       /* reset the flags */
 		op = *str++;
-		if (!isalpha(*str))
+		if (!isalpha((unsigned char)*str))
 		    goto bad;
 	    }
-	} while (*str && !isspace(*str));
+	} while (*str && !isspace((unsigned char)*str));
+	clauses = 1;
 	_cap_debug("next clause");
     }
 
@@ -299,10 +311,19 @@ int cap_from_name(const char *name, cap_value_t *value_p)
 {
     int n;
 
-    if (((n = lookupname(&name)) >= 0) && (value_p != NULL)) {
+    if (name == NULL) {
+	errno = EINVAL;
+	return -1;
+    }
+    n = lookupname(&name);
+    if (n < 0 || *name != '\0') {
+	errno = EINVAL;
+	return -1;
+    }
+    if (value_p != NULL) {
 	*value_p = (unsigned) n;
     }
-    return -(n < 0);
+    return 0;
 }
 
 /*
@@ -608,12 +629,16 @@ cap_iab_t cap_iab_from_text(const char *text)
 
 	    /* rest should be end or comma */
 	    if (*text == '\0') {
+		flags = 0;
 		break;
 	    }
-	    if (*text != ',') {
+	    if (*text != ',' || *(text + 1) == '\0') {
 		goto cleanup;
 	    }
 	    flags = 0;
+	}
+	if (flags != 0) {
+	    goto cleanup;
 	}
     }
     return iab;
@@ -707,6 +732,8 @@ char *cap_proc_root(const char *root)
     char *old = _cap_proc_dir;
     if (root != NULL) {
 	_cap_proc_dir = _libcap_strdup(root);
+    } else if (old != NULL) {
+	return _libcap_strdup(old);
     }
     return old;
 }

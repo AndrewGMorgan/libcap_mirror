@@ -2,8 +2,74 @@ package cap
 
 import (
 	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
 )
+
+func TestGetPIDOverflow(t *testing.T) {
+	if uint64(^uint(0)) <= math.MaxUint32 {
+		return
+	}
+	oversized := uint64(math.MaxUint32) + 1
+	if _, err := GetPID(int(oversized)); err != syscall.EINVAL {
+		t.Errorf("GetPID(max uint32 + 1)=%v, want %v", err, syscall.EINVAL)
+	}
+}
+
+func TestIABGetPIDValidation(t *testing.T) {
+	if _, err := IABGetPID(-1); err != syscall.EINVAL {
+		t.Errorf("IABGetPID(-1) = %v, want %v", err, syscall.EINVAL)
+	}
+	if uint64(^uint(0)) > math.MaxUint32 {
+		if _, err := IABGetPID(int(uint64(math.MaxUint32) + 1)); err != syscall.EINVAL {
+			t.Errorf("IABGetPID(max uint32 + 1) = %v, want %v", err, syscall.EINVAL)
+		}
+	}
+	td := t.TempDir()
+	pidDir := filepath.Join(td, "123")
+	if err := os.MkdirAll(pidDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pidDir, "status"), []byte("Name:\tdummy\nCapInh:\t0000000000000000\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	oldProc := ProcRoot(td)
+	defer ProcRoot(oldProc)
+	if got, err := IABGetPID(123); err != ErrBadValue {
+		t.Errorf("IABGetPID(incomplete status) = (%v, %v), want (nil, %v)", got, err, ErrBadValue)
+	}
+}
+
+func TestValidID(t *testing.T) {
+	for _, id := range []int{-1, 0, 1, math.MaxInt32} {
+		want := id >= 0
+		if got := validID(id); got != want {
+			t.Errorf("validID(%d)=%v, want %v", id, got, want)
+		}
+	}
+	if uint64(^uint(0)) <= math.MaxUint32 {
+		return
+	}
+	for _, id := range []uint64{math.MaxUint32 - 1, math.MaxUint32, math.MaxUint32 + 1} {
+		want := id < math.MaxUint32
+		if got := validID(int(id)); got != want {
+			t.Errorf("validID(%d)=%v, want %v", id, got, want)
+		}
+	}
+	maxID := uint64(math.MaxUint32)
+	if err := SetUID(int(maxID + 1)); err != syscall.EINVAL {
+		t.Errorf("SetUID(max uint32 + 1)=%v, want %v", err, syscall.EINVAL)
+	}
+	if err := SetGroups(int(maxID+1), 0); err != syscall.EINVAL {
+		t.Errorf("SetGroups(max uint32 + 1, 0)=%v, want %v", err, syscall.EINVAL)
+	}
+	if err := SetGroups(0, int(maxID+1)); err != syscall.EINVAL {
+		t.Errorf("SetGroups(0, max uint32 + 1)=%v, want %v", err, syscall.EINVAL)
+	}
+}
 
 func TestAllMask(t *testing.T) {
 	oldMask := maxValues
@@ -284,5 +350,70 @@ func TestFuncLaunch(t *testing.T) {
 		if _, err := Prctlw(prSetKeepCaps, uintptr(1-expect)); err != nil {
 			t.Fatalf("[%d] attempt to flip PR_KEEP_CAPS failed: %v", i, err)
 		}
+	}
+}
+
+func TestBitOfBounds(t *testing.T) {
+	c := NewSet()
+	limit := Value(words * 32)
+	if _, _, err := bitOf(Effective, limit-1); err != nil {
+		t.Errorf("bitOf(%d): got err=%v, want nil", limit-1, err)
+	}
+	for _, v := range []Value{limit, limit + 1} {
+		if _, _, err := bitOf(Effective, v); err != ErrBadValue {
+			t.Errorf("bitOf(%d): got err=%v, want ErrBadValue", v, err)
+		}
+		if _, err := c.GetFlag(Effective, v); err != ErrBadValue {
+			t.Errorf("GetFlag(%d): got err=%v, want ErrBadValue", v, err)
+		}
+		if err := c.SetFlag(Effective, true, v); err != ErrBadValue {
+			t.Errorf("SetFlag(%d): got err=%v, want ErrBadValue", v, err)
+		}
+	}
+}
+
+func TestSetFlagInvalidFlag(t *testing.T) {
+	c := NewSet()
+	if err := c.SetFlag(Flag(Inheritable+1), true, CHOWN); err != ErrBadValue {
+		t.Errorf("SetFlag(invalid flag)=%v, want %v", err, ErrBadValue)
+	}
+	last := Value(words*32 - 1)
+	if err := c.SetFlag(Effective, true, last); err != nil {
+		t.Errorf("SetFlag(last valid bit)=%v, want nil", err)
+	}
+	if raised, err := c.GetFlag(Effective, last); err != nil || !raised {
+		t.Errorf("GetFlag(last valid bit)=%v, %v, want true, nil", raised, err)
+	}
+}
+
+func TestIABFillInvalidFlag(t *testing.T) {
+	iab := NewIAB()
+	c := NewSet()
+	if err := iab.Fill(Inh, c, Flag(Inheritable+1)); err != ErrBadValue {
+		t.Errorf("IAB.Fill(invalid flag)=%v, want %v", err, ErrBadValue)
+	}
+}
+
+func TestLaunchInvalidIAB(t *testing.T) {
+	if !LaunchSupported {
+		t.Skip("launching not supported")
+	}
+	launcher := NewLauncher("/proc/self/exe", []string{"cap.test", "-test.run=^$"}, nil)
+	launch := func() error {
+		pid, err := launcher.Launch(nil)
+		if err == nil {
+			_, err = syscall.Wait4(pid, nil, 0, nil)
+		}
+		return err
+	}
+
+	launcher.SetIAB(&IAB{})
+	if err := launch(); err != ErrBadValue {
+		t.Errorf("launch with invalid IAB: got=%v, want=%v", err, ErrBadValue)
+	}
+	// A nil value restores the default of inheriting from the parent.
+	launcher.SetIAB(nil)
+	if err := launch(); err != nil {
+		t.Errorf("launch with nil IAB failed: %v", err)
 	}
 }

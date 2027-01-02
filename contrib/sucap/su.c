@@ -68,7 +68,7 @@
 extern char **environ;
 static pam_handle_t *pamh = NULL;
 
-static int wait_for_child_caught=0;
+static volatile sig_atomic_t wait_for_child_caught=0;
 static int need_job_control=0;
 static int is_terminal = 0;
 static struct termios stored_mode;        /* initial terminal mode settings */
@@ -1152,11 +1152,11 @@ static int utmp_open_session(pid_t pid, int *retval,
         return -1;
     }
     *retval = pam_get_item(pamh, PAM_TTY, (const void **)&terminal);
-    if (retval != PAM_SUCCESS) {
+    if (*retval != PAM_SUCCESS) {
         return -1;
     }
     *retval = pam_get_item(pamh, PAM_RHOST, (const void **)&rhost);
-    if (retval != PAM_SUCCESS) {
+    if (*retval != PAM_SUCCESS) {
         rhost = NULL;
     }
 

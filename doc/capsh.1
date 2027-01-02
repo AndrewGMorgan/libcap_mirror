@@ -1,4 +1,4 @@
-.TH CAPSH 1 "2025-03-19" "libcap" "User Commands"
+.TH CAPSH 1 "2027-01-01" "libcap" "User Commands"
 .SH NAME
 capsh \- capability shell wrapper
 .SH SYNOPSIS
@@ -64,6 +64,20 @@ Where
 .I cap-set
 is a text-representation of a capability `Set' as per
 .BR cap_text_formats (7).
+
+Note an empty string "" is not a valid capability representation. So,
+to correctly specify an empty set of capabilities using this argument,
+you should use the argument:
+.BR \-\-caps="=" .
+Indeed, with
+.B \-\-strict
+in effect this is the correct way to specify it. However, if
+.B \-\-strict
+is not in effect,
+.B capsh
+will quietly interpret
+.B \-\-caps=""
+as requesting an empty cap\-set.
 .TP
 .BI \-\-drop= cap-list
 Remove the listed capabilities from the prevailing bounding set. The
@@ -352,9 +366,9 @@ immediately exits with status 1.
 .SH AUTHOR
 Written by Andrew G. Morgan <morgan@kernel.org>.
 .SH "REPORTING BUGS"
-Please report bugs via:
+Please report bugs via the bugtracker referenced at:
 .TP
-https://bugzilla.kernel.org/buglist.cgi?component=libcap&list_id=1090757
+https://sites.google.com/site/fullycapable
 .SH "SEE ALSO"
 .BR libcap (3),
 .BR cap_from_text (3),

@@ -85,6 +85,15 @@ CFLAGS += $(WARNINGS)
 CPPFLAGS += -Dlinux $(DEFINES) $(LIBCAP_INCLUDES)
 LDFLAGS ?= # -g
 
+# Some architectures require -latomic for the __atomic builtins.
+ifeq ($(origin ATOMIC_LIBS),undefined)
+ATOMIC_LIBS := $(shell \
+	printf '%s\n' 'int main(void) { char x; return __atomic_test_and_set(&x, __ATOMIC_SEQ_CST); }' | \
+	$(CC) $(CFLAGS) $(CPPFLAGS) -x c - -o /dev/null 2>/dev/null || \
+	echo -latomic)
+endif
+export ATOMIC_LIBS
+
 BUILD_CC ?= $(CC)
 BUILD_LD ?= $(BUILD_CC) -Wl,-x -shared
 BUILD_COPTS ?= $(COPTS)
@@ -105,12 +114,13 @@ endif
 
 USE_GPERF ?= $(shell which gperf >/dev/null 2>/dev/null && echo yes)
 
-LIBCAPLIB := -L$(topdir)/libcap -lcap
+LIBCAPLIB := -L$(topdir)/libcap -lcap $(ATOMIC_LIBS)
 PSXLINKFLAGS := -lpthread
-LIBPSXLIB := -L$(topdir)/libcap -Wl,--no-as-needed -Wl,--whole-archive -lpsx -Wl,--no-whole-archive -Wl,--as-needed $(PSXLINKFLAGS)
+LIBPSXLIB := -L$(topdir)/libcap -Wl,--no-as-needed -Wl,--whole-archive -lpsx -Wl,--no-whole-archive -Wl,--as-needed $(PSXLINKFLAGS) $(ATOMIC_LIBS)
 
 INCS=$(topdir)/libcap/include/sys/capability.h
 INDENT := $(shell if [ -n "$$(which indent 2>/dev/null)" ]; then echo "| indent -kr" ; fi)
+STRACE := $(shell if [ -n "$$(which strace 2>/dev/null)" ]; then echo "strace" ; fi)
 
 # SHARED tracks whether or not the SHARED libraries (libcap.so,
 # libpsx.so and pam_cap.so) are built. (Some environments don't
@@ -121,6 +131,8 @@ SHARED ?= yes
 DYNAMIC := $(shell if [ ! -d "$(topdir)/.git" ]; then echo $(SHARED); else echo no ; fi)
 
 PAM_CAP ?= $(shell if [ -f /usr/include/security/pam_modules.h ]; then echo $(SHARED) ; else echo no ; fi)
+
+HAVE_LINUX_FILTER := $(shell echo '#include <linux/filter.h>' | $(CC) $(CPPFLAGS) $(CFLAGS) -E - >/dev/null 2>&1 && echo yes || echo no)
 
 # If your system does not support pthreads, override this as "no".
 #

@@ -1,6 +1,6 @@
 .\" initially generated with Ronn-NG/v0.9.1
 .\" http://github.com/apjanke/ronn-ng/tree/0.9.1
-.TH "PAM_CAP" "8" "2025-03-19" ""
+.TH "PAM_CAP" "8" "2026-12-26" ""
 .SH "NAME"
 \fBpam_cap\fR \- Capabilities PAM module
 .SH "SYNOPSIS"
@@ -18,12 +18,14 @@ all of the bits in the \fIBounding\fR set raised, so this requirement
 is typically met\. To grant an \fIAmbient\fR vector capability, the
 corresponding Permitted bit must be available to the application too\.
 .P
-The \fBpam_so\fR module is a Linux\-PAM \fIauth\fR module\. It
-provides functionality to back \fBpam_sm_authenticate()\fR and
-\fBpam_sm_setcred()\fR\. It is the latter that actually modifies the
-inheritable 3\-tuple of capability vectors: the configured
-\fIIAB\fR\. In a typical application configuration you might have a
-line like this:
+The \fBpam_so\fR module is a Linux\-PAM \fIauth\fR module\. It is not
+a sufficient replacement for reliably authenticating users and should
+only be used as part of the authentication stack. With that
+understood, it provides functionality to back
+\fBpam_sm_authenticate()\fR and \fBpam_sm_setcred()\fR\. It is the
+latter that actually modifies the inheritable 3\-tuple of capability
+vectors: the configured \fIIAB\fR\. In a typical application
+configuration you might have a line like this:
 .IP "" 4
 .nf
 auth    optional    pam_cap\.so
@@ -32,7 +34,8 @@ auth    optional    pam_cap\.so
 .P
 The module arguments are:
 .IP "\[ci]" 4
-\fBdebug\fR: While supported, this is a no\-op at present\.
+\fBdebug\fR: This increases the number of syslog logged messages to
+aid debugging.
 .IP "\[ci]" 4
 \fBconfig=\fR\fI/path/to/file\fR: Override the default config for the
 module\. The unspecified default value for this file is
@@ -66,6 +69,11 @@ application does its \fBsetuid(UID)\fR call\. As such, in conjunction
 with the \fBkeepcaps\fR module argument, such compliant applications
 can support granting \fIAmbient\fR vector capabilities with
 \fBpam_cap\.so\fR\.
+.IP "\[ci]" 4
+\fBnonuser\fR: This argument suppresses enforcement of the
+\fBPAM_USER\fR being known to the \fBgetpw*()\fR family of
+functions. Without this present, users lacking a recognized group
+membership will fail to authenticate.
 
 .IP "" 0
 .SH "SEE ALSO"

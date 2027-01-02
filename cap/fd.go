@@ -19,8 +19,10 @@ func fd(file *os.File) uintptr {
 		return ^uintptr(0)
 	}
 	var exported uintptr
-	s.Control(func(fd uintptr) {
+	if err := s.Control(func(fd uintptr) {
 		exported = fd
-	})
+	}); err != nil {
+		return ^uintptr(0)
+	}
 	return exported
 }

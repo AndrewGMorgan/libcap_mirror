@@ -2,7 +2,7 @@
 #define LIBPSX_H
 
 /*
- * Copyright (c) 2025 Andrew G. Morgan <morgan@kernel.org>
+ * Copyright (c) 2025-6 Andrew G. Morgan <morgan@kernel.org>
  *
  * These header definitions are private to the PSX mechanism. External
  * API references are to be found in <sys/psx_syscall.h>
@@ -11,27 +11,39 @@
  * abstraction, we need our own mutex etc implementation.
  */
 
-typedef unsigned char psx_mutex_t;
-#define _psx_mu_blocked(x)					\
-    __atomic_test_and_set((void *)(x), __ATOMIC_SEQ_CST)
-#define _psx_mu_lock(x)             \
-    while (_psx_mu_blocked(x)) sched_yield()
-#define _psx_mu_unlock(x)           \
-    __atomic_clear((void *)(x), __ATOMIC_SEQ_CST)
-#define _psx_mu_unlock_return(x, y) \
-    do { _psx_mu_unlock(x); return (y); } while (0)
-#define _psx_mu_cond_wait(x)       \
-    do {                           \
-        _psx_mu_unlock(x);         \
-        sched_yield();             \
-        _psx_mu_lock(x);           \
-    } while (0)
+#include <syscall.h>
 
-/* Not reliably defined by *libc so, alias the direct syscall. */
+#include "psx_syscall.h"
+
 #define _psx_gettid() syscall(SYS_gettid)
+#define _psx_sched_yield() syscall(SYS_sched_yield)
+
+typedef long psx_mutex_t;
+#define _psx_mu_lock(pid, x)						\
+    do {								\
+        long was;							\
+	was = __atomic_exchange_n(x, pid, __ATOMIC_SEQ_CST);		\
+	if (was != pid) {						\
+	    break;							\
+	}								\
+	_psx_sched_yield();						\
+    } while (1)
+#define _psx_mu_unlock(x)			\
+    __atomic_store_n(x, 0, __ATOMIC_SEQ_CST)
+
+#define _psx_initialize(y, z)                   \
+    __atomic_store_n(y, z, __ATOMIC_SEQ_CST)
+
+#define _psx_add(y, z)				\
+    __atomic_fetch_add(y, z, __ATOMIC_SEQ_CST)
+
+#define _psx_value(y)                           \
+    __atomic_load_n(y, __ATOMIC_SEQ_CST)
 
 extern void psx_lock(void);
 extern void psx_unlock(void);
+extern void psx_map_lock(void);
+extern void psx_map_unlock(void);
 extern void psx_cond_wait(void);
 extern long psx_mix(long value);
 
@@ -42,27 +54,41 @@ typedef enum {
     _PSX_EXITING = 3,
 } psx_tracker_state_t;
 
+typedef enum {
+    _PSX_SIG_DONE = 0,
+    _PSX_SIG_PRIMED = 1,
+    _PSX_SIG_ACCEPTED = 2,
+} psx_sig_thread_state_t;
+
 /*
  * Tracking threads is done via a hash map of these objects.
  */
 typedef struct psx_thread_ref_s {
     long sweep;
-    long pending;
+    psx_sig_thread_state_t pending;
     long tid;
     long retval;
 } psx_thread_ref_t;
+
+/*
+ * Current strategy uses this signal, because it is hard to block in
+ * regular C code, and non C-code that is runtime compatible with C
+ * has to support it being so.
+ */
+#define PSX_SIG 33
 
 /*
  * This global structure holds the global coordination state for
  * libcap's psx_syscall() support.
  */
 typedef struct {
-    long pid;
+    long pid, active_tid;
     char *pid_path;
 
     psx_mutex_t state_mu;
     psx_tracker_state_t state;
     int initialized;
+    int registered;    /* atexit cleanup handler already registered */
     int incomplete;
     int psx_sig;
     int force_failure; /* leave this as zero to avoid forcing a crash */
@@ -75,9 +101,12 @@ typedef struct {
 	int active;
     } cmd;
 
-    /* This is kept opaque here, but its details are known to psx_calls.c */
-    void *actions;
-
+    /*
+     * These entries have their own lock - which shouldn't be used by
+     * any single thread in both normal code and signal handler
+     * code.
+     */
+    psx_mutex_t map_mu;
     int map_entries;
     long map_mask;
     psx_thread_ref_t *map;
@@ -85,7 +114,7 @@ typedef struct {
 
 /* defined in psx_calls.c */
 extern psx_tracker_t psx_tracker;
-extern int psx_actions_size(void);
 extern void psx_confirm_sigaction(void);
+extern void psx_restore_sigaction(void);
 
 #endif /* def LIBPSX_H */

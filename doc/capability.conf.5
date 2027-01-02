@@ -26,11 +26,22 @@ extension an empty \fIAmbient\fR vector)\.
 Here \fB<WHO>\fR refers to the space separated PAM username values
 that will be granted the specified \fIIAB\fR tuple\. A name prefixed
 with the character \fB@\fR refers to the locally defined
-\fB/etc/group\fR \fIetc\fR users listed under that group name\. An
+\fB/etc/group\fR \fIetc\fR users listed under that group name, and is
+never compared with the PAM username itself\. An
 asterisk "\fB*\fR" can be used to denote all users\.
 .P
 The parsing of the file chooses the first line that applies to the
 authenticating user, and attempts to apply that and only that\.
+.P
+Lines may be terminated by LF, CRLF or CR\. Non-comment records longer
+than 4095 bytes, or records containing a NUL byte, are treated as
+\fBnone\fR so that malformed input cannot be reinterpreted as additional
+capability rules\. Such records that are recognizable as comments remain
+comments and are ignored\.
+.P
+A \fB#\fR after the \fB<IAB>\fR value, or attached to it, starts a
+comment as well: it and the rest of the line are not read as names\.
+A line with no name before the \fB#\fR applies to nobody\.
 .P
 Examples of valid syntax are:
 .IP "" 4

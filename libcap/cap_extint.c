@@ -156,25 +156,41 @@ cap_t cap_copy_int(const void *cap_ext)
 	return NULL;
     }
 
+    blen = export->length_of_capset;
+    if (blen > CAP_SET_SIZE) {
+	/* External sets wider than this build understands would be
+	 * silently truncated to the first CAP_SET_SIZE bytes per set;
+	 * fail closed instead of dropping capability bits. */
+	errno = EINVAL;
+	return NULL;
+    }
+
     /* Obtain a new internal capability set */
     if (!(cap_d = cap_init()))
        return NULL;
 
-    blen = export->length_of_capset;
     for (set=0; set<NUMBER_OF_CAP_SETS; ++set) {
 	unsigned blk;
 	int bno = 0;
 	for (blk=0; blk<(CAP_SET_SIZE/sizeof(__u32)); ++blk) {
 	    __u32 val = 0;
 
+	    /*
+	     * Each byte is a __u8 which the usual arithmetic conversions
+	     * promote to (signed) int before the shift. Shifting a value
+	     * with bit 7 set left by 24 then overflows int (e.g. a set
+	     * containing CAP_SETFCAP makes the high byte 0x80), which is
+	     * undefined behavior. Widen to __u32 so the shifts are
+	     * performed in unsigned arithmetic and are always well defined.
+	     */
 	    if (bno != blen)
 		val  = export->bytes[bno++][set];
 	    if (bno != blen)
-		val |= export->bytes[bno++][set] << 8;
+		val |= ((__u32) export->bytes[bno++][set]) << 8;
 	    if (bno != blen)
-		val |= export->bytes[bno++][set] << 16;
+		val |= ((__u32) export->bytes[bno++][set]) << 16;
 	    if (bno != blen)
-		val |= export->bytes[bno++][set] << 24;
+		val |= ((__u32) export->bytes[bno++][set]) << 24;
 
 	    cap_d->u[blk].flat[set] = val;
 	}
@@ -195,7 +211,7 @@ cap_t cap_copy_int_check(const void *cap_ext, ssize_t length)
     const struct cap_ext_struct *export =
 	(const struct cap_ext_struct *) cap_ext;
 
-    if (length < 1+CAP_EXT_MAGIC_SIZE) {
+    if (export == NULL || length < 1+CAP_EXT_MAGIC_SIZE) {
 	errno = EINVAL;
 	return NULL;
     }

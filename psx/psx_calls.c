@@ -130,12 +130,11 @@ typedef struct {
 } psx_actions_t;
 
 /*
- * Used to allocate space for the actions in the tracker, without
- * revealing the content outside this current file.
+ * This is static, and so never released, because a thread can be about
+ * to read it in psx_posix_syscall_actor() at any time: even after
+ * psx_restore_sigaction() has restored the chained handler.
  */
-__attribute__((visibility ("hidden"))) int psx_actions_size(void) {
-    return sizeof(psx_actions_t);
-}
+static psx_actions_t psx_actions;
 
 /* int how, sigset_t *nset, sigset_t *oset */
 #define _psx_rt_sigprocmask(how, nset, oset) \
@@ -169,21 +168,47 @@ __attribute__((visibility ("hidden"))) void psx_restorer(void);
 #endif /* def SA_RESTORER */
 
 /*
+ * CAUTION: nothing can use psx_lock() in the
+ * psx_posix_syscall_actor() function. That lock's use would lead to a
+ * deadlock, where a thread attempting a lock is interrupted by the
+ * PSX signal (which may even originate from a non-PSX source), and
+ * the handler would be caught waiting for that interrupted thread to
+ * unlock in order to make progress...
+ */
+#undef psx_lock
+#define psx_lock() _psx_lock_not_allowed_here()
+
+/*
  * psx_posix_syscall_actor performs the system call on the targeted
  * thread and signals it is no longer pending.
  */
+#if defined(__arm__)
+/* https://github.com/AndrewGMorgan/libcap_mirror/issues/11 */
+__attribute__((target("arm")))
+#endif
 static void psx_posix_syscall_actor(int signum, siginfo_t *info, void *ignore) {
     /* bail early to the next in the chain if not something we recognize */
-    psx_lock();
-    if (signum != psx_tracker.psx_sig || !psx_tracker.cmd.active ||
-	info == NULL || info->si_code != SI_TKILL ||
-	info->si_pid != psx_tracker.pid) {
-	psx_actions_t *actions;
+    long tid = _psx_gettid();
+    /* The psx_tracker.active_tid cannot be from a valid PSX initiated call. */
+    int is_psx_call = (tid != _psx_value(&psx_tracker.active_tid) &&
+		       signum == _psx_value(&psx_tracker.psx_sig) &&
+		       _psx_value(&psx_tracker.cmd.active) &&
+		       info != NULL && info->si_code == SI_TKILL &&
+		       info->si_pid == _psx_value(&psx_tracker.pid));
+    if (is_psx_call) {
+	psx_map_lock();
+	psx_thread_ref_t *ref =
+	    &psx_tracker.map[psx_mix(tid) & psx_tracker.map_mask];
+	is_psx_call = ref->tid == tid && ref->pending == _PSX_SIG_PRIMED;
+	if (is_psx_call) {
+	    ref->pending = _PSX_SIG_ACCEPTED; /* signal acked for this thread */
+	}
+	psx_map_unlock();
+    }
+    if (!is_psx_call) {
 	void (*chained_actor)(int, siginfo_t *,void *);
-	psx_unlock();
-	actions = psx_tracker.actions;
-	chained_actor = (void *) actions->chained_action.sa_handler;
-	if (chained_actor != 0) {
+	chained_actor = (void *) psx_actions.chained_action.sa_handler;
+	if (chained_actor != 0 && chained_actor != (void *) SIG_IGN) {
 	    chained_actor(signum, info, ignore);
 	}
 #ifdef SA_RESTORER
@@ -201,19 +226,18 @@ static void psx_posix_syscall_actor(int signum, siginfo_t *info, void *ignore) {
 #elif defined(__i386__)
 	    __asm__ __volatile__("\npsx_restorer:\n\tmov $173, %eax\n\tint $0x80\n");
 #elif defined(__arm__)
-	    __asm__ __volatile__("\npsx_restorer:\n\tmov r7,#173\n\tswi 0\n");
+	    __asm__ __volatile__("\npsx_restorer:\n\tmov r7,#173\n\tsvc 0\n");
 #elif defined(__powerpc__)
 	    __asm__ __volatile__("\npsx_restorer:\n\tli 0, 172\n\tsc\n");
 #elif defined(__arc__)
 	    __asm__ __volatile__("\npsx_restorer:\n\tmov r8, 139\n\ttrap_s 0\n");
 #else
-#error "unsupported architecture - https://bugzilla.kernel.org/show_bug.cgi?id=219687"
+#error "unsupported architecture - file bug via https://sites.google.com/site/fullycapable"
 #endif /* supported architectures */
 	}
 #endif /* def SA_RESTORER */
 	return;
     }
-    psx_unlock();
 
     long int retval;
     if (!psx_tracker.cmd.six) {
@@ -235,12 +259,13 @@ static void psx_posix_syscall_actor(int signum, siginfo_t *info, void *ignore) {
      * communicate the result of the thread's attempt to perform the
      * syscall.
      */
-    long tid = _psx_gettid();
-    psx_lock();
+    psx_map_lock();
     psx_thread_ref_t *ref =
 	&psx_tracker.map[psx_mix(tid) & psx_tracker.map_mask];
     ref->retval = retval;
-    ref->pending = 0;
+    ref->pending = _PSX_SIG_DONE;
+    psx_map_unlock();
+
     /*
      * Block this thread until all threads have been interrupted.
      * This prevents threads clone()ing after running the syscall and
@@ -250,11 +275,10 @@ static void psx_posix_syscall_actor(int signum, siginfo_t *info, void *ignore) {
      * has already happened. However, figuring that out for an
      * unblocked thread is hard, so we prevent it from happening.
      */
-    while (psx_tracker.cmd.active) {
-	psx_cond_wait();
+    while (_psx_value(&psx_tracker.cmd.active)) {
+	_psx_sched_yield();
     }
-    psx_tracker.incomplete--;
-    psx_unlock();
+    _psx_add(&psx_tracker.incomplete, -1);
 }
 
 /*
@@ -271,7 +295,7 @@ static struct sigaction existing_sa;
  */
 __attribute__((visibility ("hidden"))) void psx_confirm_sigaction(void) {
     sigset_t mask, orig;
-    psx_actions_t *actions = psx_tracker.actions;
+    psx_actions_t *actions = &psx_actions;
 
     /*
      * Block interrupts while potentially rewriting the handler.
@@ -300,6 +324,29 @@ __attribute__((visibility ("hidden"))) void psx_confirm_sigaction(void) {
 	;
 #endif /* def SA_RESTORER */
 	_psx_rt_sigaction(psx_tracker.psx_sig, &actions->sig_action, NULL);
+    }
+    _psx_rt_sigprocmask(SIG_SETMASK, &orig, NULL);
+}
+
+/*
+ * psx_restore_sigaction restores the handler that was installed before
+ * psx_confirm_sigaction() replaced it. It is called at exit.
+ */
+__attribute__((visibility ("hidden"))) void psx_restore_sigaction(void) {
+    sigset_t mask, orig;
+    struct sigaction current;
+
+    if (psx_tracker.psx_sig <= 0) {
+       return;
+    }
+
+    _psx_sigemptyset(&mask);
+    _psx_sigaddset(&mask, psx_tracker.psx_sig);
+    _psx_rt_sigprocmask(SIG_BLOCK, &mask, &orig);
+    if (_psx_rt_sigaction(psx_tracker.psx_sig, NULL, &current) == 0 &&
+       current.sa_handler == (void *) &psx_posix_syscall_actor) {
+       _psx_rt_sigaction(psx_tracker.psx_sig, &psx_actions.chained_action,
+			 NULL);
     }
     _psx_rt_sigprocmask(SIG_SETMASK, &orig, NULL);
 }

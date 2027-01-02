@@ -98,6 +98,9 @@ func digestFileCap(d []byte, sz int, err error) (*Set, error) {
 	b.Seek(0, io.SeekStart)
 	switch magicEtc & vfsCapRevisionMask {
 	case vfsCapRevision1:
+		if sz != binary.Size(raw1) {
+			return nil, ErrBadSize
+		}
 		if err = binary.Read(b, binary.LittleEndian, &raw1); err != nil {
 			return nil, err
 		}
@@ -108,6 +111,9 @@ func digestFileCap(d []byte, sz int, err error) (*Set, error) {
 			c.flat[0][Effective] = data.Inheritable | data.Permitted
 		}
 	case vfsCapRevision2:
+		if sz != binary.Size(raw2) {
+			return nil, ErrBadSize
+		}
 		if err = binary.Read(b, binary.LittleEndian, &raw2); err != nil {
 			return nil, err
 		}
@@ -119,6 +125,9 @@ func digestFileCap(d []byte, sz int, err error) (*Set, error) {
 			}
 		}
 	case vfsCapRevision3:
+		if sz != binary.Size(raw3) {
+			return nil, ErrBadSize
+		}
 		if err = binary.Read(b, binary.LittleEndian, &raw3); err != nil {
 			return nil, err
 		}
@@ -199,12 +208,16 @@ func (c *Set) SetNSOwner(uid int) {
 func (c *Set) packFileCap() ([]byte, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	return c.packFileCapLocked()
+}
 
+// packFileCapLocked transforms c while it is read locked by the caller.
+func (c *Set) packFileCapLocked() ([]byte, error) {
 	var magic uint32
 	switch words {
 	case 1:
 		if c.nsRoot != 0 {
-			return nil, ErrBadSet // nsRoot not supported for single DWORD caps.
+			return nil, ErrBadValue // nsRoot not supported for single DWORD caps.
 		}
 		magic = vfsCapRevision1
 	case 2:
@@ -212,16 +225,24 @@ func (c *Set) packFileCap() ([]byte, error) {
 			magic = vfsCapRevision2
 			break
 		}
+		if !validID(c.nsRoot) {
+			return nil, ErrBadValue
+		}
 		magic = vfsCapRevision3
 	}
 	if magic == 0 {
 		return nil, ErrBadSize
 	}
-	eff := uint32(0)
+	hasEffective := false
+	validEffective := true
 	for _, f := range c.flat {
-		eff |= (f[Permitted] | f[Inheritable]) & f[Effective]
+		hasEffective = hasEffective || f[Effective] != 0
+		validEffective = validEffective && f[Effective] == f[Permitted]|f[Inheritable]
 	}
-	if eff != 0 {
+	if hasEffective {
+		if !validEffective {
+			return nil, ErrBadSet
+		}
 		magic |= vfsCapFlagsEffective
 	}
 	b := new(bytes.Buffer)
@@ -231,7 +252,7 @@ func (c *Set) packFileCap() ([]byte, error) {
 		binary.Write(b, binary.LittleEndian, f[Inheritable])
 	}
 	if c.nsRoot != 0 {
-		binary.Write(b, binary.LittleEndian, c.nsRoot)
+		binary.Write(b, binary.LittleEndian, uint32(c.nsRoot))
 	}
 	return b.Bytes(), nil
 }
@@ -241,7 +262,7 @@ func (c *Set) packFileCap() ([]byte, error) {
 func specialFile(filed uintptr) bool {
 	var stat syscall.Stat_t
 	if err := syscall.Fstat(int(filed), &stat); err != nil {
-		return false
+		return true
 	}
 	return (stat.Mode & syscall.S_IFMT) != syscall.S_IFREG
 }
@@ -258,7 +279,7 @@ func (c *Set) setFiled(filed uintptr) error {
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	d, err := c.packFileCap()
+	d, err := c.packFileCapLocked()
 	if err != nil {
 		return err
 	}
@@ -307,7 +328,13 @@ func (c *Set) SetFd(file *os.File) error {
 // Note, see the comment for SetFd() for some non-obvious behavior of
 // Linux for the Effective Flag on the modified file.
 func (c *Set) SetFile(path string) error {
-	filed, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	// O_NONBLOCK prevents a FIFO (or other special file) in an
+	// attacker-writable directory from blocking the caller
+	// indefinitely: opening a FIFO O_RDONLY waits for a writer,
+	// but setFiled would reject it as non-regular anyway. It has
+	// no effect on regular files. O_CLOEXEC keeps this transient
+	// descriptor out of any child process.
+	filed, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err == nil {
 		defer syscall.Close(filed)
 		return c.setFiled(uintptr(filed))
@@ -316,7 +343,7 @@ func (c *Set) SetFile(path string) error {
 	// Corner case: attempting to set a capability on a file not
 	// readable by the caller.
 
-	filed, err = syscall.Open(path, O_PATH|syscall.O_NOFOLLOW, 0)
+	filed, err = syscall.Open(path, O_PATH|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
@@ -337,7 +364,7 @@ func (c *Set) SetFile(path string) error {
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	d, err := c.packFileCap()
+	d, err := c.packFileCapLocked()
 	if err != nil {
 		return err
 	}

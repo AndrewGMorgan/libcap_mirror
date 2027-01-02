@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // omask returns the offset and mask for a specific capability.
@@ -373,6 +374,9 @@ func (iab *IAB) Fill(vec Vector, c *Set, flag Flag) error {
 	if err := iab.good(); err != nil {
 		return err
 	}
+	if flag > Inheritable {
+		return ErrBadValue
+	}
 	// work with a copy to avoid potential deadlock.
 	s, err := c.Dup()
 	if err != nil {
@@ -473,12 +477,16 @@ func ProcRoot(path string) string {
 // ABI does not support this query via system calls, so the function
 // works by parsing the /proc/<pid>/status file content.
 func IABGetPID(pid int) (*IAB, error) {
+	if pid < 0 || uint64(pid) > uint64(^uint32(0)>>1) {
+		return nil, syscall.EINVAL
+	}
 	tf := fmt.Sprintf("%s/%d/status", procRoot, pid)
 	d, err := ioutil.ReadFile(tf)
 	if err != nil {
 		return nil, err
 	}
 	iab := NewIAB()
+	var seen IABDiff
 	for _, line := range strings.Split(string(d), "\n") {
 		if !strings.HasPrefix(line, "Cap") {
 			continue
@@ -486,16 +494,22 @@ func IABGetPID(pid int) (*IAB, error) {
 		flavor := line[3:]
 		if strings.HasPrefix(flavor, "Inh:\t") {
 			iab.i = parseHex(line[8:], false)
-			continue
-		}
-		if strings.HasPrefix(flavor, "Bnd:\t") {
-			iab.nb = parseHex(line[8:], true)
+			seen |= iBits
 			continue
 		}
 		if strings.HasPrefix(flavor, "Amb:\t") {
 			iab.a = parseHex(line[8:], false)
+			seen |= aBits
 			continue
 		}
+		if strings.HasPrefix(flavor, "Bnd:\t") {
+			iab.nb = parseHex(line[8:], true)
+			seen |= bBits
+			continue
+		}
+	}
+	if seen != iBits|aBits|bBits {
+		return nil, ErrBadValue
 	}
 	if err := iab.good(); err != nil {
 		return nil, err

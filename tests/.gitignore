@@ -1,8 +1,15 @@
 noop
 psx_test
+psx_cleanup_test
+psx_concurrent_test
+psx_map_test
+psx_exit_test
+chroot_setter_test
 libcap_psx_test
 libcap_launch_test
 libcap_psx_launch_test
+modes_test
+nopriv_reject_test
 exploit
 noexploit
 uns_test

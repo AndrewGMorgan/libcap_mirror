@@ -30,6 +30,9 @@ func (c *Set) SetFlag(vec Flag, enable bool, val ...Value) error {
 		// cInit has been called.
 		return err
 	}
+	if vec > Inheritable {
+		return ErrBadValue
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	// Make a backup.
@@ -122,7 +125,7 @@ var ErrBadValue = errors.New("bad capability value")
 // capabilities. If the requested bit is unsupported, an error is
 // returned.
 func bitOf(vec Flag, val Value) (uint, uint32, error) {
-	if vec > Inheritable || val > Value(words*32) {
+	if vec > Inheritable || val >= Value(words*32) {
 		return 0, 0, ErrBadValue
 	}
 	u := uint(val)
