@@ -282,13 +282,13 @@ static char *read_capabilities_for_user(const char *user, const char *source,
 		break;
 	    }
 
-	    if (strcmp(user, line) == 0) {
-		D(("exact match for user"));
-		found_one = 1;
-		break;
-	    }
-
+	    /* "@name" is only ever a group, never a user of that name */
 	    if (line[0] != '@') {
+		if (strcmp(user, line) == 0) {
+		    D(("exact match for user"));
+		    found_one = 1;
+		    break;
+		}
 		D(("user [%s] is not [%s] - skipping", user, line));
 		continue;
 	    }

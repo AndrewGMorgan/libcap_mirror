@@ -353,6 +353,54 @@ static int test_config_lines(void) {
     return status;
 }
 
+/*
+ * Verify that "@name" in a rule only ever refers to the group of that
+ * name. A PAM_USER that is spelled the same way, which "nonuser" lets
+ * through without any account, must not be given the group's rule.
+ */
+static int test_group_token(void) {
+    static const char rules[] = "cap_chown @one\ncap_kill lookalike\n";
+    static struct {
+	const char *user;
+	int unknown_user_ok;
+	const char *want;
+    } vs[] = {
+	{ "alpha", 0, "cap_chown" },	/* a member of group "one" */
+	{ "lookalike", 1, "cap_kill" },	/* no account, matched by name */
+	{ "@one", 1, NULL },		/* no account, named like the group */
+	{ "@one", 0, NULL },
+	{ "one", 1, NULL },
+	{ NULL, 0, NULL }
+    };
+    char filename[] = "./config-test.XXXXXX";
+    int fd, i, status = 0;
+    FILE *config;
+
+    fd = mkstemp(filename);
+    config = fd < 0 ? NULL : fdopen(fd, "w");
+    if (config == NULL) {
+	perror("unable to create config file");
+	return 1;
+    }
+    fputs(rules, config);
+    fclose(config);
+
+    for (i = 0; vs[i].user != NULL; i++) {
+	char *got = read_capabilities_for_user(vs[i].user, filename,
+					       vs[i].unknown_user_ok, NULL, 0);
+	if ((got == NULL) != (vs[i].want == NULL) ||
+	    (got != NULL && strcmp(got, vs[i].want) != 0)) {
+	    printf("test_group_token[%d]: user=%s got=%s, want=%s\n",
+		   i, vs[i].user, got == NULL ? "<null>" : got,
+		   vs[i].want == NULL ? "<null>" : vs[i].want);
+	    status = 1;
+	}
+	free(got);
+    }
+    unlink(filename);
+    return status;
+}
+
 /* Verify which users "autoauth" accepts when no config rule matches. */
 static int test_autoauth(void) {
     static struct {
@@ -514,6 +562,9 @@ int main(int argc, char *argv[]) {
     }
     free(iab_text);
     if (test_config_lines()) {
+	exit(1);
+    }
+    if (test_group_token()) {
 	exit(1);
     }
     if (test_autoauth()) {
