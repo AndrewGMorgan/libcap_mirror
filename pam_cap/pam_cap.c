@@ -271,6 +271,15 @@ static char *read_capabilities_for_user(const char *user, const char *source,
 	    break;
 	}
 
+	/* a '#' after the IAB starts a comment, it holds no names */
+	if (strchr(cap_text, '#') != NULL) {
+	    D(("comment right after the IAB - no names"));
+	    continue;
+	}
+	if (next != NULL) {
+	    next[strcspn(next, "#")] = '\0';
+	}
+
 	/*
 	 * Explore whether any of the ids are a match for the current
 	 * user.

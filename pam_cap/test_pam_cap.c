@@ -306,11 +306,37 @@ static int test_config_lines(void) {
     static const char embedded_nul[] =
 	"none nobody\0 alpha\n^cap_setuid alpha\n";
     static const char no_newline[] = "cap_chown alpha";
+    static const struct {
+	const char *rules, *label;
+    } comments[] = {
+	{ "^cap_setuid beta # not for alpha\ncap_chown alpha\n",
+	  "name in a trailing comment" },
+	{ "^cap_setuid beta #2 * 3 hosts\ncap_chown alpha\n",
+	  "wildcard in a trailing comment" },
+	{ "^cap_setuid beta #alpha @one\ncap_chown alpha\n",
+	  "names right after the comment mark" },
+	{ "^cap_setuid beta# alpha *\ncap_chown alpha\n",
+	  "comment mark at the end of a name" },
+	{ "^cap_setuid #alpha\ncap_chown alpha\n",
+	  "comment instead of names" },
+	{ "^cap_setuid# not for alpha *\ncap_chown alpha\n",
+	  "comment mark at the end of the IAB" },
+	{ "^cap_setuid\ncap_chown alpha# the admin\n",
+	  "name before the comment mark" },
+	{ NULL, NULL }
+    };
     static const char oversized_tail[] =
 	"\n^cap_setuid alpha\n";
     char *contents;
     size_t length, prefix;
-    int status;
+    int i, status;
+
+    for (i = 0; comments[i].rules != NULL; i++) {
+	if (test_config(comments[i].rules, strlen(comments[i].rules),
+			"cap_chown", comments[i].label)) {
+	    return 1;
+	}
+    }
 
     prefix = 4095;
     length = prefix + sizeof(long_tail) - 1;

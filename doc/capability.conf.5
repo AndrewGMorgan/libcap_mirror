@@ -39,6 +39,10 @@ than 4095 bytes, or records containing a NUL byte, are treated as
 capability rules\. Such records that are recognizable as comments remain
 comments and are ignored\.
 .P
+A \fB#\fR after the \fB<IAB>\fR value, or attached to it, starts a
+comment as well: it and the rest of the line are not read as names\.
+A line with no name before the \fB#\fR applies to nobody\.
+.P
 Examples of valid syntax are:
 .IP "" 4
 .nf
